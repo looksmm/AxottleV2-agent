@@ -1,0 +1,42 @@
+{
+  "flows": {
+    "alpha": {
+      "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "contributions": [
+        {
+          "block_id": "lb1",
+          "bind_address": "::1",
+          "advertise_address": "127.0.0.1",
+          "listen_port": 12345,
+          "balance": "leastconn",
+          "health_check": {
+            "enabled": true,
+            "interval_ms": 3000,
+            "fall": 3,
+            "rise": 2
+          },
+          "backends": [
+            {
+              "target_block_id": "web",
+              "target_type": "node",
+              "address": "::1",
+              "port": 23456,
+              "weight": 3,
+              "backup": true
+            }
+          ],
+          "source_address": "::1",
+          "max_connections": 30,
+          "upload_mbps": 1,
+          "download_mbps": 2,
+          "compatibility_ports": [
+            9443
+          ]
+        }
+      ]
+    }
+  },
+  "drained": {
+    "alpha:lb1": true
+  }
+}

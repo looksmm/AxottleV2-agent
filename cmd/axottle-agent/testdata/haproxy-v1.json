@@ -1,0 +1,80 @@
+{
+  "flows": {
+    "alpha": {
+      "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "contributions": [
+        {
+          "block_id": "lb1",
+          "bind_address": "127.0.0.1",
+          "advertise_address": "127.0.0.1",
+          "listen_port": 12345,
+          "balance": "roundrobin",
+          "health_check": {
+            "enabled": true,
+            "interval_ms": 3000,
+            "fall": 3,
+            "rise": 2
+          },
+          "backends": [
+            {
+              "target_block_id": "web",
+              "target_type": "node",
+              "address": "127.0.0.1",
+              "port": 23456
+            }
+          ]
+        },
+        {
+          "block_id": "aa",
+          "bind_address": "127.0.0.1",
+          "advertise_address": "127.0.0.1",
+          "listen_port": 12346,
+          "balance": "roundrobin",
+          "health_check": {
+            "enabled": true,
+            "interval_ms": 3000,
+            "fall": 3,
+            "rise": 2
+          },
+          "backends": [
+            {
+              "target_block_id": "web",
+              "target_type": "node",
+              "address": "127.0.0.1",
+              "port": 23456
+            }
+          ]
+        }
+      ]
+    },
+    "previous": {
+      "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "contributions": [
+        {
+          "block_id": "cc",
+          "bind_address": "127.0.0.1",
+          "advertise_address": "127.0.0.1",
+          "listen_port": 12347,
+          "balance": "roundrobin",
+          "health_check": {
+            "enabled": true,
+            "interval_ms": 3000,
+            "fall": 3,
+            "rise": 2
+          },
+          "backends": [
+            {
+              "target_block_id": "web",
+              "target_type": "node",
+              "address": "127.0.0.1",
+              "port": 23456
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "drained": {
+    "alpha:lb1": true
+  }
+}
