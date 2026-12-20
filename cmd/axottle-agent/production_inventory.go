@@ -17,10 +17,11 @@ func nodeFileExists(name string) bool { _, e := os.Stat(name); return e == nil }
 func nativeCapabilities(p nativePolicy) map[string]bool {
 	release := p.Remnawave != nil && p.Remnawave.ReleaseCompose != ""
 	return map[string]bool{
-		"can_check_cdn_transit": p.nodeServices,
-		"can_bootstrap_ufw":     p.nodeServices && p.ReceiptDir != "",
-		"can_site_cdn":          p.nodeServices && p.ReceiptDir != "",
-		"can_site_install":      p.nodeServices && p.ReceiptDir != "", "can_site_local_tls": p.nodeServices && nodeFileExists(siteTLSFile),
+		"can_check_cdn_transit":        p.nodeServices,
+		"can_recover_security_service": p.allowsSecurityStart("fail2ban.service") || p.allowsSecurityStart("crowdsec.service"),
+		"can_bootstrap_ufw":            p.nodeServices && p.ReceiptDir != "",
+		"can_site_cdn":                 p.nodeServices && p.ReceiptDir != "",
+		"can_site_install":             p.nodeServices && p.ReceiptDir != "", "can_site_local_tls": p.nodeServices && nodeFileExists(siteTLSFile),
 		"can_manage_ufw": p.nodeServices, "can_manage_fail2ban": p.nodeServices, "can_manage_crowdsec": p.nodeServices,
 		"can_restore_performance_runtime": p.nodeServices, "can_security_check": true, "can_check_availability": p.nodeServices, "can_franchise_bot": p.nodeServices, "can_apply_qos": p.nodeServices,
 		"can_read_conntrack_table": hasConntrack(), "can_manage_systemd": len(p.SystemdActions) > 0,

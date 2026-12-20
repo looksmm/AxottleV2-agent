@@ -126,7 +126,13 @@ func executeProductionTask(ctx context.Context, t productionTask, policy nativeP
 	case "security.apply":
 		result.Result, err = nativeSecurityProfile(ctx, policy, t)
 	case "security.check":
-		result.Result, err = nativeSecurityCheck(ctx, t.Payload)
+		result.Result, err = nativeSecurityCheck(ctx, policy, t.Payload)
+	case "security.recover":
+		if header.Expected == nil {
+			err = errors.New("security recovery requires an enrollment binding")
+		} else {
+			result.Result, err = recoverSecurityService(ctx, policy, t, runSystemctl)
+		}
 	case "webserver.config":
 		result.Result, err = inspectWebConfig(ctx, policy, t.Payload)
 	case "smtp_policy.apply":

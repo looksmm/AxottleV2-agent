@@ -18,7 +18,7 @@ type securityPort struct {
 	Process  string `json:"process,omitempty"`
 }
 
-func nativeSecurityCheck(ctx context.Context, raw json.RawMessage) (any, error) {
+func nativeSecurityCheck(ctx context.Context, policy nativePolicy, raw json.RawMessage) (any, error) {
 	var q struct{ Reason string }
 	if e := strictTask(raw, &q); e != nil {
 		return nil, e
@@ -77,10 +77,7 @@ func nativeSecurityCheck(ctx context.Context, raw json.RawMessage) (any, error) 
 		}
 	}
 	found := func(binary string) bool { _, e := exec.LookPath(binary); return e == nil }
-	active := func(unit string) bool {
-		_, ok := nodeStatusCommand(ctx, "systemctl", "is-active", "--quiet", unit)
-		return ok
-	}
+	ids := securityUnitReport(ctx, policy, runSystemctl, found)
 	fw := ""
 	if net.UFW.Enabled != nil {
 		fw = "inactive"
@@ -89,7 +86,7 @@ func nativeSecurityCheck(ctx context.Context, raw json.RawMessage) (any, error) 
 		}
 	}
 	const conf = "/etc/sysctl.d/99-axottle.conf"
-	r := map[string]any{"ssh": ssh, "sysctl": ss, "open_ports": ports, "smtp_lockdown": map[string]bool{"port_25_listen": smtp}, "amplification": amp, "axottle_sysctl": map[string]any{"path": conf, "managed": strings.HasPrefix(kernelText(conf), "# Managed by Axottle Agent")}, "firewall": map[string]any{"ufw_present": found("ufw"), "ufw_status": fw, "nftables_present": found("nft")}, "ids": map[string]bool{"fail2ban_present": found("fail2ban-client"), "crowdsec_present": found("cscli"), "fail2ban_active": active("fail2ban.service"), "crowdsec_active": active("crowdsec.service")}}
+	r := map[string]any{"ssh": ssh, "sysctl": ss, "open_ports": ports, "smtp_lockdown": map[string]bool{"port_25_listen": smtp}, "amplification": amp, "axottle_sysctl": map[string]any{"path": conf, "managed": strings.HasPrefix(kernelText(conf), "# Managed by Axottle Agent")}, "firewall": map[string]any{"ufw_present": found("ufw"), "ufw_status": fw, "nftables_present": found("nft")}, "ids": ids}
 	if net.IPv4.Status != networkstatus.OK || net.IPv6.Status != networkstatus.OK {
 		r["open_ports_error"] = "Неполный список сокетов: IPv4 " + string(net.IPv4.Status) + ", IPv6 " + string(net.IPv6.Status)
 	}
