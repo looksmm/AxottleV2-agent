@@ -20,6 +20,7 @@ func nativeCapabilities(p nativePolicy) map[string]bool {
 		"can_check_cdn_transit":        p.nodeServices,
 		"can_recover_security_service": p.allowsSecurityStart("fail2ban.service") || p.allowsSecurityStart("crowdsec.service"),
 		"can_bootstrap_ufw":            p.nodeServices && p.ReceiptDir != "",
+		"can_guard_ssh":                p.nodeServices && p.ReceiptDir != "" && os.Geteuid() == 0 && nodeFileExists("/run/systemd/system") && nodeFileExists("/usr/sbin/ufw"),
 		"can_site_cdn":                 p.nodeServices && p.ReceiptDir != "",
 		"can_site_install":             p.nodeServices && p.ReceiptDir != "", "can_site_local_tls": p.nodeServices && nodeFileExists(siteTLSFile),
 		"can_manage_ufw": p.nodeServices, "can_manage_fail2ban": p.nodeServices, "can_manage_crowdsec": p.nodeServices,

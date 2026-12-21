@@ -14,6 +14,7 @@ import (
 // Only remove exact, unconditional rules. Neither ranges, comments nor
 // operator-managed source rules are candidates for deletion.
 type managementRequest struct {
+	Guard   *sshChange   `json:"ssh_guard,omitempty"`
 	Port    uint16       `json:"node_port"`
 	SSH     uint16       `json:"ssh_port"`
 	API     []netip.Addr `json:"api_sources"`
@@ -22,6 +23,7 @@ type managementRequest struct {
 	Until   int64        `json:"deadline"`
 }
 type managementState struct {
+	Guarded bool         `json:"ssh_guarded,omitempty"`
 	Active  bool         `json:"active"`
 	Free    bool         `json:"free_1234"`
 	Peers   []netip.Addr `json:"api_peers"`
@@ -117,7 +119,15 @@ func managePorts(ctx context.Context, p nativePolicy, t productionTask) (any, er
 		return nil, err
 	}
 	defer lock.Close()
-	return changeManagement(ctx, q, t.Kind == "ufw.management.apply", nodeStatusCommand)
+	if q.Guard != nil {
+		return (sshHost{p.ReceiptDir, "/etc/systemd/system", "/run", nodeStatusCommand, time.Now}).execute(ctx, q, t.Kind)
+	}
+	if len(q.Admin) > 0 {
+		return nil, errors.New("для SSH нужны локальное подтверждение и таймер отката")
+	}
+	st, err := changeManagement(ctx, q, t.Kind == "ufw.management.apply", nodeStatusCommand)
+	st.Guarded = true
+	return st, err
 }
 func changeManagement(ctx context.Context, q managementRequest, apply bool, run managementRunner) (managementState, error) {
 	var st managementState
