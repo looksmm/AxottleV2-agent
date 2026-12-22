@@ -18,8 +18,9 @@ import (
 // A restricted SSH rule is a temporary proposal until a local administrator
 // confirms it. Neither the web process nor this agent needs to stay running.
 type sshChange struct {
-	ID   string `json:"id"`
-	Step string `json:"step"`
+	ID      string `json:"id"`
+	Step    string `json:"step"`
+	Seconds int    `json:"seconds,omitempty"`
 }
 type sshReply struct {
 	ID    string `json:"id"`
@@ -189,9 +190,21 @@ func (h sshHost) execute(ctx context.Context, q managementRequest, kind string) 
 	g := q.Guard
 	var empty sshReply
 	if g == nil || !systemdInvocation.MatchString(g.ID) || q.Cleanup || len(q.API) > 0 || q.Port == 0 || q.Port == q.SSH || q.SSH == 0 ||
-		(g.Step == "plan" || g.Step == "status") != (kind == "ufw.management.inspect") ||
-		(g.Step == "apply") != (len(q.Admin) > 0) || q.Until < h.now().Unix() || q.Until > h.now().Unix()+90 {
+		q.Until < h.now().Unix() || q.Until > h.now().Unix()+90 {
 		return empty, errors.New("проверьте параметры SSH")
+	}
+	if strings.HasPrefix(g.Step, "lock_") {
+		return h.pauseSSH(ctx, q, kind)
+	}
+	if g.Seconds != 0 ||
+		(g.Step == "plan" || g.Step == "status") != (kind == "ufw.management.inspect") ||
+		(g.Step == "apply") != (len(q.Admin) > 0) {
+		return empty, errors.New("проверьте параметры SSH")
+	}
+	if g.Step == "plan" || g.Step == "apply" || g.Step == "confirm" {
+		if err := h.checkSSHPause(ctx); err != nil {
+			return empty, err
+		}
 	}
 	j, err := h.prior()
 	if err != nil {

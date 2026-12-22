@@ -113,7 +113,7 @@ func TestSSHGuard(t *testing.T) {
 				t.Fatal(cmd, line)
 				return "", false
 			}
-			q := managementRequest{Port: 2222, SSH: 2202, Until: now.Unix() + 60, Guard: &sshChange{id, "plan"}}
+			q := managementRequest{Port: 2222, SSH: 2202, Until: now.Unix() + 60, Guard: &sshChange{ID: id, Step: "plan"}}
 			call := func(step string) (sshReply, error) {
 				q.Guard.Step = step
 				q.Until = now.Unix() + 60

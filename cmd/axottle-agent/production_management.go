@@ -109,10 +109,13 @@ func checkSources(ips, peers []netip.Addr, ssh bool) error {
 	}
 	return nil
 }
-func managePorts(ctx context.Context, p nativePolicy, t productionTask) (any, error) {
+func managePorts(ctx context.Context, p nativePolicy, t productionTask, scoped bool) (any, error) {
 	var q managementRequest
 	if !p.nodeServices || p.agentID == "" || p.ReceiptDir == "" || !nativeTaskID.MatchString(t.ID) || strictTask(t.Payload, &q) != nil {
 		return nil, errors.New("для проверки нужен зарегистрированный агент ноды")
+	}
+	if q.Guard != nil && strings.HasPrefix(q.Guard.Step, "lock_") && (!scoped || !canPauseSSH()) {
+		return nil, errors.New("временное ограничение SSH недоступно для этого агента")
 	}
 	lock, err := lockServiceChanges(p.ReceiptDir)
 	if err != nil {
