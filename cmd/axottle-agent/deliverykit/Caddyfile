@@ -1,0 +1,42 @@
+{
+    servers {
+        protocols h1 h2
+    }
+    # Never include subscription URLs in reverse proxy error logs.
+    log {
+        exclude http.log.error
+    }
+}
+
+https://{$SUB_DOMAIN} {
+    tls {
+        issuer acme {
+            disable_tlsalpn_challenge
+        }
+    }
+    encode zstd gzip
+    handle /.well-known/axottle-franchise-bind {
+        @reject not method POST
+        respond @reject 404
+        reverse_proxy https://{$SUB_ORIGIN} {
+            header_up Host {$SUB_DOMAIN}
+            transport http {
+                tls_server_name {$SUB_DOMAIN}
+            }
+        }
+    }
+    handle {$SUB_PROBE:/_axottle_probe_204} {
+        header Connection close
+        header Cache-Control no-store
+        respond 204
+    }
+    handle / {
+        redir {$SUB_ROOT_REDIRECT:/_axottle_probe_204} 307
+    }
+    handle {
+        reverse_proxy page:3010 {
+            header_up X-Real-IP {remote_host}
+            header_up Host {host}
+        }
+    }
+}

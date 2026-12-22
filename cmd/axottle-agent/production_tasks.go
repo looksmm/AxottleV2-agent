@@ -82,6 +82,10 @@ func executeProductionTask(ctx context.Context, t productionTask, policy nativeP
 	}
 	var releaseDetail any
 	switch t.Kind {
+	case "subscription.install", "subscription.check":
+		// Check the original object too. Re-encoding the routing envelope as
+		// a map above would otherwise hide duplicate fields in an install.
+		result.Result, err = subscriptionDelivery(ctx, policy, t.Kind, data)
 	case "security_services.detect", "capabilities.recheck", "netaddr.inventory":
 		var q struct{ Reason string }
 		if err = strictTask(t.Payload, &q); err == nil {

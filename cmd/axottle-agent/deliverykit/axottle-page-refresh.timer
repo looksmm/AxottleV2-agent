@@ -1,0 +1,11 @@
+[Unit]
+Description=Watch Remnawave subscription page configurations
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=30s
+AccuracySec=1s
+Unit=axottle-page-refresh.service
+
+[Install]
+WantedBy=timers.target

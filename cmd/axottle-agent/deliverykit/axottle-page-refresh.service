@@ -1,0 +1,24 @@
+[Unit]
+Description=Validate and refresh Remnawave subscription pages
+After=docker.service network-online.target
+ConditionPathExists=/var/run/docker.sock
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/axottle-page-refresh/refresh.py
+StateDirectory=axottle-page-refresh
+StateDirectoryMode=0700
+TimeoutStartSec=140s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
