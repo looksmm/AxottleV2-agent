@@ -45,7 +45,7 @@ func (f *pauseFixture) render(id string, seconds int, expires string) {
  }
  chain input {
   type filter hook input priority -10; policy accept;
-  iifname != "lo" ct state new tcp dport @ports drop
+  iifname != "lo" tcp dport @ports tcp flags syn / syn,ack drop
  }
 }`, el)
 }
@@ -87,7 +87,7 @@ func (f *pauseFixture) run(ctx context.Context, bin string, args ...string) (str
 	}
 	expected := fmt.Sprintf(`create element inet axottle_ssh_pause ports { 2202 timeout %ds comment "axottle_%s" }`, f.q.Guard.Seconds, f.q.Guard.ID)
 	if f.table == "" {
-		expected = `create table inet axottle_ssh_pause; add set inet axottle_ssh_pause ports { type inet_service; flags timeout; }; add chain inet axottle_ssh_pause input { type filter hook input priority -10; policy accept; }; add rule inet axottle_ssh_pause input iifname != "lo" ct state new tcp dport @ports drop; ` + expected
+		expected = `create table inet axottle_ssh_pause; add set inet axottle_ssh_pause ports { type inet_service; flags timeout; }; add chain inet axottle_ssh_pause input { type filter hook input priority -10; policy accept; }; add rule inet axottle_ssh_pause input iifname != "lo" tcp dport @ports tcp flags & (syn | ack) == syn drop; ` + expected
 	}
 	if line != expected {
 		f.t.Fatal("unexpected rule", line)
@@ -144,7 +144,7 @@ func TestSSHPauseLifetime(t *testing.T) {
 			f.approve()
 			f.fail = "lost_ack"
 			locked := f.expect("lock_apply", "locked")
-			f.table = strings.Replace(f.table, "ct state new", "ct state 0x8", 1)
+			f.table = strings.Replace(f.table, "tcp dport @ports tcp flags syn / syn,ack", "tcp dport @ports tcp flags 0x2 / 0x2,0x10", 1)
 			f.expect("lock_status", "locked")
 			if locked.Until != f.now.Unix()+int64(seconds) || f.writes != 1 {
 				t.Fatal(locked)
@@ -307,9 +307,9 @@ func TestSSHPauseOwnership(t *testing.T) {
 	f.fail = ""
 	orig := f.table
 	for _, drift := range [][2]string{
-		{"priority -10", "priority 10"}, {"ct state new", "ct state established"}, {"2202", "22"},
+		{"priority -10", "priority 10"}, {"tcp dport @ports tcp flags syn / syn,ack", "ct state new tcp dport @ports"}, {"syn / syn,ack", "ack / syn,ack"}, {"2202", "22"},
 		{f.q.Guard.ID, strings.Repeat("f", 32)}, {"300s expires", "900s expires"}, {"expires 300s", "expires 350s"},
-		{"drop", "accept"}, {"@ports drop", "@ports drop counter"}, {"comment", "22, comment"},
+		{"drop", "accept"}, {"syn,ack drop", "syn,ack counter drop"}, {"comment", "22, comment"},
 	} {
 		f.table = strings.Replace(orig, drift[0], drift[1], 1)
 		if _, err := f.call("lock_cancel"); err == nil || f.deletes != 0 {
@@ -324,7 +324,7 @@ func TestSSHPauseRequiresScopedAgent(t *testing.T) {
 	if got := executeProductionTask(t.Context(), tk, p); got.Status != "failed" || !strings.Contains(got.Error, "для этого агента") {
 		t.Fatal(got)
 	}
-	if nativeCapabilities(nativePolicy{})["can_pause_ssh"] {
+	if nativeCapabilities(nativePolicy{})["can_pause_new_ssh"] {
 		t.Fatal("not a node")
 	}
 }

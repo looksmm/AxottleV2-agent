@@ -18,7 +18,7 @@ import (
 const (
 	sshPauseNFT     = "/usr/sbin/nft"
 	sshPauseTable   = "axottle_ssh_pause"
-	sshPauseSetup   = `create table inet axottle_ssh_pause; add set inet axottle_ssh_pause ports { type inet_service; flags timeout; }; add chain inet axottle_ssh_pause input { type filter hook input priority -10; policy accept; }; add rule inet axottle_ssh_pause input iifname != "lo" ct state new tcp dport @ports drop; `
+	sshPauseSetup   = `create table inet axottle_ssh_pause; add set inet axottle_ssh_pause ports { type inet_service; flags timeout; }; add chain inet axottle_ssh_pause input { type filter hook input priority -10; policy accept; }; add rule inet axottle_ssh_pause input iifname != "lo" tcp dport @ports tcp flags & (syn | ack) == syn drop; `
 	sshPausePlan    = "ssh-pause-plan.json"
 	sshPauseApplied = "ssh-pause.json"
 )
@@ -67,11 +67,13 @@ func (p sshPause) command(installed bool) string {
 
 // Match the complete private table, including the rule and both families.
 // An unexpected shape or an extra element is not permission to change it.
-// Ubuntu 24.04's nft 1.0.9 renders ct state new as a bitmask under -n.
+// Match initial SYNs directly. If installing this rule activates conntrack,
+// existing connections have no tracked state and their next data packets
+// can be classified as new. Numeric nft output prints flags as bitmasks.
 var pauseTablePattern = regexp.MustCompile(
 	`^table inet axottle_ssh_pause \{ set ports \{ type inet_service flags timeout` +
 		`(?: elements = \{ ([0-9]+) timeout ([0-9hms]+) expires ([0-9hms]+) comment "axottle_([a-f0-9]{32})" \})? \} ` +
-		`chain input \{ type filter hook input priority -10; policy accept; iifname != "lo" ct state (?:new|0x8) tcp dport @ports drop \} \}$`)
+		`chain input \{ type filter hook input priority -10; policy accept; iifname != "lo" tcp dport @ports tcp flags (?:syn / syn,ack|0x0?2 / 0x0?2,0x10) drop \} \}$`)
 
 func (h sshHost) currentPause(ctx context.Context, r sshPause) (sshReply, bool, error) {
 	out := sshReply{ID: r.ID, SSH: r.SSH, Phase: "restored"}
