@@ -1,0 +1,42 @@
+# Optional overlay. Paths are relative to the primary compose.yml.
+services:
+  caddy:
+    volumes:
+      - type: bind
+        source: ./.partner-edge/Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+  axottle-domain-gate:
+    # The existing page image provides Node for the health check. Its page
+    # entrypoint, arguments, credentials and image health check are replaced.
+    image: remnawave/subscription-page@sha256:04e8d479afb3598024e4018e9e15cd7fe879938250090a690ba39f1ee91b79ac
+    entrypoint: ["/opt/edge/axottle"]
+    command: ["franchise-gate"]
+    user: "65532:65532"
+    working_dir: /opt/edge
+    environment:
+      AXOTTLE_FRANCHISE_GATE: /opt/edge/gate.json
+      AXOTTLE_FRANCHISE_EDGE: /opt/edge/edge.json
+      SSL_CERT_FILE: /opt/edge/ca.pem
+    volumes:
+      - type: bind
+        source: ./.partner-edge/gateway
+        target: /opt/edge
+        read_only: true
+        bind:
+          create_host_path: false
+    restart: unless-stopped
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    healthcheck:
+      test: ["CMD", "node", "/opt/edge/health.cjs"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: local
+      options: { max-size: "5m", max-file: "2" }

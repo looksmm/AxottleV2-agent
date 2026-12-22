@@ -1,0 +1,17 @@
+
+# Only names admitted by the gateway may obtain an on-demand certificate.
+https:// {
+    tls {
+        on_demand
+    }
+    @private path /internal /internal/*
+    handle @private {
+        respond 404
+    }
+    handle {
+        reverse_proxy axottle-domain-gate:3011 {
+            header_up Host {host}
+            header_up X-Real-IP {remote_host}
+        }
+    }
+}

@@ -18,6 +18,7 @@ func nativeCapabilities(p nativePolicy) map[string]bool {
 	release := p.Remnawave != nil && p.Remnawave.ReleaseCompose != ""
 	return map[string]bool{
 		"subscription_delivery":        supportsSubscriptionDelivery(p),
+		"subscription_gateway":         supportsSubscriptionGateway(p),
 		"can_check_cdn_transit":        p.nodeServices,
 		"can_recover_security_service": p.allowsSecurityStart("fail2ban.service") || p.allowsSecurityStart("crowdsec.service"),
 		"can_bootstrap_ufw":            p.nodeServices && p.ReceiptDir != "",

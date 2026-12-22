@@ -82,6 +82,8 @@ func executeProductionTask(ctx context.Context, t productionTask, policy nativeP
 	}
 	var releaseDetail any
 	switch t.Kind {
+	case "subscription.gateway.check", "subscription.gateway.install":
+		result.Result, err = subscriptionGateway(ctx, policy, t.Kind, data)
 	case "subscription.install", "subscription.check":
 		// Check the original object too. Re-encoding the routing envelope as
 		// a map above would otherwise hide duplicate fields in an install.

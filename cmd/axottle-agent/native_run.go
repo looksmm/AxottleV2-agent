@@ -98,6 +98,7 @@ func parseNativeRegistration(statePath, policyPath string) (nativeEnrollment, na
 		return s, p, errors.New("local policy does not match this native enrollment")
 	}
 	p.agentID = s.AgentID
+	p.sourcePanel = s.SourcePanel
 	// An enrolled stable node can install the fixed distribution packages. Keep
 	// canary, imported restricted and Remnawave-only registrations read-only here.
 	p.manageNodePackages = s.Role == "node" && p.ManagedEgressNode == s.NodeID && s.SourcePanel != ""

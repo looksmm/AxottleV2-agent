@@ -64,9 +64,6 @@ func deliveryIPv4(s string) bool {
 // different casing and null in place of the required (possibly empty) Prefix.
 func decodeDelivery(raw []byte, install bool, expected string) (deliveryConfig, bool) {
 	var c deliveryConfig
-	if len(raw) > 16384 || !json.Valid(raw) {
-		return c, false
-	}
 	fields := map[string]*string{"Domain": &c.Domain, "Origin": &c.Origin, "Target": &c.Target, "Prefix": &c.Prefix}
 	if install {
 		fields["PanelURL"], fields["Token"] = &c.PanelURL, &c.Token
@@ -78,25 +75,7 @@ func decodeDelivery(raw []byte, install bool, expected string) (deliveryConfig, 
 		// The local configuration has a pinned digest instead of a routing header.
 		fields["HorizonSHA256"] = &c.HorizonSHA256
 	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	if start, _ := d.Token(); start != json.Delim('{') {
-		return c, false
-	}
-	for d.More() {
-		key, _ := d.Token()
-		name, _ := key.(string)
-		dst := fields[name]
-		tok, _ := d.Token()
-		value, ok := tok.(string)
-		if dst == nil || !ok {
-			return c, false
-		}
-		*dst = value
-		delete(fields, name)
-	}
-	if len(fields) != 0 || agent != expected || !siteDomain(c.Domain) || numericTLD.MatchString(c.Domain) ||
-		!deliveryIPv4(c.Origin) || !deliveryIPv4(c.Target) || c.Origin == c.Target ||
-		!deliveryPrefix.MatchString(c.Prefix) || c.Prefix == "_axottle_probe_204" {
+	if !deliveryStrings(raw, fields) || agent != expected || !validDeliveryIdentity(c.deliveryIdentity) {
 		return c, false
 	}
 	if install {
@@ -215,4 +194,33 @@ func (h deliveryHost) apply(ctx context.Context, c deliveryConfig) (deliveryStat
 		return deliveryState{}, errors.New("subscription role did not confirm the requested operation")
 	}
 	return out, nil
+}
+
+func deliveryStrings(raw []byte, fields map[string]*string) bool {
+	if len(raw) > 16384 || !json.Valid(raw) {
+		return false
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if start, _ := d.Token(); start != json.Delim('{') {
+		return false
+	}
+	for d.More() {
+		key, _ := d.Token()
+		name, _ := key.(string)
+		dst := fields[name]
+		tok, _ := d.Token()
+		value, ok := tok.(string)
+		if dst == nil || !ok {
+			return false
+		}
+		*dst = value
+		delete(fields, name)
+	}
+	return len(fields) == 0
+}
+
+func validDeliveryIdentity(c deliveryIdentity) bool {
+	return siteDomain(c.Domain) && !numericTLD.MatchString(c.Domain) &&
+		deliveryIPv4(c.Origin) && deliveryIPv4(c.Target) && c.Origin != c.Target &&
+		deliveryPrefix.MatchString(c.Prefix) && c.Prefix != "_axottle_probe_204"
 }

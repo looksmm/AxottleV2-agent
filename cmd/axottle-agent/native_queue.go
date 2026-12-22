@@ -32,6 +32,7 @@ type nativePolicy struct {
 	Sites              sitePolicy       `json:"sites,omitempty"`
 	Geo                *geoPolicy       `json:"geodata,omitempty"`
 	agentID            string
+	sourcePanel        string
 	Remnawave          *remnabackup.Policy `json:"remnawave,omitempty"`
 	WarpControl        *warpControl        `json:"warp_control,omitempty"`
 	publishMetrics     func(context.Context) error
