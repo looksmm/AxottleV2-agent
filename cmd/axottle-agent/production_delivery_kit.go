@@ -69,16 +69,57 @@ func (h deliveryHost) matches(path string, data []byte, mode os.FileMode) bool {
 	return err == nil && bytes.Equal(raw, data)
 }
 
-func (h deliveryHost) checkController(c deliveryConfig) bool {
+// The previous official kit differs only in the controller and refresh
+// worker. Recognise those exact files, including an interrupted upgrade.
+// A check is read-only. Only a separate owner-authorised install may write.
+type deliveryScript struct {
+	path string
+	data []byte
+	mode os.FileMode
+}
+
+func (h deliveryHost) script(path string, data []byte, mode os.FileMode, pending *[]deliveryScript) bool {
+	if h.matches(path, data, mode) {
+		return true
+	}
+	var previous string
+	switch filepath.Base(path) {
+	case "control.py", "axottle-subscription.py":
+		previous = "e3a3cec1920c28a59dcfad69f400c83a01d8afa6dc562a776a2ddcdb44dd76da"
+	case "refresh.py":
+		previous = "8c38e04bfb08bb48fa1ae30c4d0ed469062dbd49e36fd92783dd48a52d2033dd"
+	default:
+		return false
+	}
+	if !h.trusted(path, mode) {
+		return false
+	}
+	old, err := readBoundedRegularFile(h.path(path), 64<<10)
+	sum := sha256.Sum256(old)
+	if err != nil || hex.EncodeToString(sum[:]) != previous {
+		return false
+	}
+	*pending = append(*pending, deliveryScript{path, data, mode})
+	return true
+}
+
+func (h deliveryHost) checkController(c deliveryConfig, pending *[]deliveryScript) bool {
 	if h.missing(deliveryInventory) && h.missing(deliveryController) {
 		return true
 	}
 	control, _ := deliveryFiles.ReadFile("deliverykit/control.py")
 	snapshot, _ := deliveryFiles.ReadFile("deliverykit/snapshot.cjs")
-	if !h.matches(deliveryController, control, 0755) || !h.trusted(deliveryInventory, 0600) ||
+	if !h.script(deliveryController, control, 0755, pending) || !h.trusted(deliveryInventory, 0600) ||
 		!h.trusted("/opt/axottle-subscription", os.ModeDir|0700) ||
 		!h.matches("/opt/axottle-subscription/snapshot.cjs", snapshot, 0644) {
 		return false
+	}
+	const lib = "/usr/local/lib/axottle-page-refresh"
+	if !h.missing(lib) {
+		refresh, _ := deliveryFiles.ReadFile("deliverykit/refresh.py")
+		if !h.trusted(lib, os.ModeDir|0700) || !h.script(lib+"/refresh.py", refresh, 0644, pending) || !h.matches(lib+"/snapshot.cjs", snapshot, 0644) {
+			return false
+		}
 	}
 	raw, err := privateNativeFile(h.path(deliveryInventory))
 	var inv struct {
@@ -91,7 +132,7 @@ func (h deliveryHost) checkController(c deliveryConfig) bool {
 
 // Verify every component before running the local Python controller, including
 // the controller it can exec after bootstrap. Never rewrite another installation.
-func (h deliveryHost) matchesKit(c deliveryConfig) bool {
+func (h deliveryHost) matchesKit(c deliveryConfig, pending *[]deliveryScript) bool {
 	if !h.trusted(deliveryKit, os.ModeDir|0700) || !h.trusted(deliverySettings, 0600) {
 		return false
 	}
@@ -108,11 +149,11 @@ func (h deliveryHost) matchesKit(c deliveryConfig) bool {
 			path, mode = deliveryUnitFile, 0644
 		}
 		data, _ := deliveryFiles.ReadFile("deliverykit/" + entry.Name())
-		if !h.matches(path, data, mode) {
+		if !h.script(path, data, mode, pending) {
 			return false
 		}
 	}
-	return h.checkController(c)
+	return h.checkController(c, pending)
 }
 
 // Publish completed files only, and fail if another owner wins the name.
@@ -256,8 +297,23 @@ func (h deliveryHost) prepare(ctx context.Context, c deliveryConfig) (ready bool
 			return false, "conflict"
 		}
 	}
-	if !h.matchesKit(c) {
+	var pending []deliveryScript
+	if !h.matchesKit(c, &pending) {
 		return false, "conflict"
+	}
+	if len(pending) > 0 {
+		if c.Token == "" {
+			return false, "kit_update"
+		}
+		for _, script := range pending {
+			if ctx.Err() != nil || replaceNodeFile(h.path(script.path), script.data, script.mode) != nil {
+				return false, "conflict"
+			}
+		}
+		pending = nil
+		if !h.matchesKit(c, &pending) || len(pending) > 0 {
+			return false, "conflict"
+		}
 	}
 	if loaded, reload := h.unitStatus(ctx); !loaded {
 		// If daemon-reload previously failed, a retry can finish staging

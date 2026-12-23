@@ -5,11 +5,13 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import runpy
 import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler
 from urllib.parse import urlsplit
@@ -25,11 +27,13 @@ GATE = OVERLAY / "gateway"
 OVERRIDE = ROOT / "compose.override.yaml"
 PENDING = OVERLAY / ".agent-pending"
 SERVICE = "axottle-domain-gate"
-RELEASE = "1.19.1"
-ARCHIVES = {
-    "x86_64": ("amd64", "eef79a015508888ee532a378eb155229761d08753bfb4e0cf8c85601e9a49352"),
-    "aarch64": ("arm64", "2503396449f048ddb1bf03873d91078674ea81878a68f8c1e9c5dde5652afa1c"),
-}
+ARCHES = {"x86_64": "amd64", "aarch64": "arm64"}
+MIN_SEQUENCE = 32
+
+
+def version(value):
+    edge.require(re.fullmatch(r"(?:0|[1-9][0-9]{0,7})(?:\.(?:0|[1-9][0-9]{0,7})){2}", value), "release")
+    return tuple(map(int, value.split(".")))
 
 
 class Redirects(HTTPRedirectHandler):
@@ -40,24 +44,45 @@ class Redirects(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def binary():
+def digest(path):
+    with path.open("rb") as src:
+        return hashlib.file_digest(src, "sha256").hexdigest()
+
+
+def binary(release):
+    version(release)
     machine = platform.machine()
-    arch, expected = ARCHIVES[machine]
-    name = f"AxottleV2-{RELEASE}-linux-{arch}.tar.gz"
-    url = f"https://github.com/looksmm/AxottleV2/releases/download/v{RELEASE}/{name}"
+    arch = ARCHES[machine]
+    name = f"AxottleV2-{release}-linux-{arch}.tar.gz"
+    url = f"https://github.com/looksmm/AxottleV2/releases/download/v{release}/"
     client = build_opener(ProxyHandler({}), Redirects())
-    archive = HERE / name
-    for suffix, limit in ((".sig", 8192), ("", 64 << 20)):
-        dst = HERE / (name + suffix)
-        with client.open(url + suffix, timeout=30) as reply, dst.open("xb") as out:
+
+    def fetch(filename, limit):
+        dst = HERE / filename
+        with client.open(url + filename, timeout=30) as reply, dst.open("xb") as out:
             size = 0
             while chunk := reply.read(131072):
                 size += len(chunk)
                 edge.require(size <= limit, "oversize release")
                 out.write(chunk)
-    with archive.open("rb") as src:
-        edge.require(hashlib.file_digest(src, "sha256").hexdigest() == expected, "release digest")
-    return edge.verified_binary(archive, HERE / "release-v1.pub", machine)
+        return dst
+
+    # A tag name alone cannot bind a signed archive to this version or CPU.
+    key = HERE / "release-v1.pub"
+    edge.require(digest(key) == edge.FINGERPRINT, "release key")
+    sig = fetch("fork-manifest.sig", 8192)
+    raw = fetch("fork-manifest.json", 65536).read_bytes()
+    subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(key), "-signature", str(sig)],
+                   input=raw, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=10)
+    manifest = json.loads(raw)
+    item = manifest["linux"][arch]
+    edge.require(manifest["purpose"] == "AxottleV2-release-v1" and manifest["repository"] == "looksmm/AxottleV2"
+                 and manifest["version"] == release and manifest["sequence"] >= MIN_SEQUENCE
+                 and item["archive"] == name and 0 < item["size"] <= 256 << 20, "release manifest")
+    fetch(name + ".sig", 8192)
+    archive = fetch(name, item["size"])
+    edge.require(archive.stat().st_size == item["size"] and digest(archive) == item["sha256"], "release digest")
+    return edge.verified_binary(archive, key, machine)
 
 
 def trusted(path, mode):
@@ -90,7 +115,7 @@ def docker(*args, timeout=8):
     ).stdout.strip()
 
 
-def containers(active):
+def containers(active, repair=False):
     # Include orphans when checking for conflicts. Do not inspect process
     # environments (page credentials) or the contents of health-check logs.
     ids = docker("ps", "--all", "--quiet", "--no-trunc", "--filter",
@@ -104,7 +129,7 @@ def containers(active):
         edge.require(name not in actual and name in ("page", "caddy", SERVICE), "unexpected service")
         if name == SERVICE and not active:
             edge.require(PENDING.is_file(), "unmanaged gateway")
-        else:
+        elif name != SERVICE or not repair:
             edge.require(running == "true" and (name == "caddy" or status == "healthy"), "unhealthy")
         actual[name] = {m["Destination"]: m for m in json.loads(data)}
     edge.require("page" in actual and "caddy" in actual, "missing primary")
@@ -128,10 +153,11 @@ def health(job, active):
     probe({"Domain": job["Domain"], "Probe": "/_axottle_probe_204"}, "127.0.0.1")
 
 
-def inputs(job, path):
+def inputs(job, path, previous=False):
     config, cred, token = edge.inputs(ROOT, job["CoreURL"], path)
     digest = hashlib.sha256(cred["Key"].encode()).hexdigest()
-    edge.require(cred["IP"] == job["Target"] and digest == job["KeySHA256"] and
+    edge.require(cred["IP"] == job["Target"] and (digest == job["KeySHA256"] or
+                 previous and digest == job.get("PreviousSHA256")) and
                  config["Prefix"] == job["Prefix"], "gateway mismatch")
     return config, cred, token
 
@@ -141,12 +167,28 @@ def staged(job):
     trusted(OVERLAY / "activation.sha256", stat.S_IFREG | 0o400)
     edge.require(edge.snapshot(ROOT, OVERLAY) == edge.private(OVERLAY / "activation.sha256"),
                  "changed after staging")
-    config, _, token = inputs(job, GATE / "edge.json")
+    config, cred, token = inputs(job, GATE / "edge.json", previous=True)
     edge.require(config == json.loads((GATE / "gate.json").read_bytes()) and
                  token == edge.private(GATE / "page.token") and
                  (OVERLAY / "Caddyfile").read_text() == edge.caddyfile((ROOT / "Caddyfile").read_text()) and
                  (OVERLAY / OVERRIDE.name).read_bytes() == (edge.KIT / OVERRIDE.name).read_bytes(),
                  "mismatched installation")
+    return hashlib.sha256(cred["Key"].encode()).hexdigest() != job["KeySHA256"]
+
+
+def receipt(release):
+    return json.dumps({"release": release, "sha256": digest(GATE / "axottle")}).encode()
+
+
+def current(release):
+    path = OVERLAY / ".agent-release"
+    if not os.path.lexists(path):
+        return False
+    trusted(path, stat.S_IFREG | 0o400)
+    info = json.loads(edge.private(path))
+    edge.require(info["sha256"] == digest(GATE / "axottle"), "gateway digest")
+    edge.require(version(info["release"]) <= version(release), "gateway downgrade")
+    return info["release"] == release
 
 
 def inspect(job):
@@ -155,13 +197,20 @@ def inspect(job):
     if active:
         edge.require(not OVERRIDE.is_symlink() and (OVERLAY / OVERRIDE.name).samefile(OVERRIDE),
                      "different gateway")
-        staged(job)
+        rekey = staged(job)
+        if not current(job["Release"]) or rekey:
+            # After re-enrolment the old registry credential is already invalid.
+            # Still require the exact installation, mounts and primary route.
+            containers(True, repair=True)
+            runpy.run_path(str(HERE / "control.py"))["probe"](
+                {"Domain": job["Domain"], "Probe": "/_axottle_probe_204"}, "127.0.0.1")
+            return "outdated"
     else:
         edge.check_base(ROOT)
         if os.path.lexists(OVERLAY):
             # Resume only a partial installation created here for this exact task.
             trusted(PENDING, stat.S_IFREG | 0o400)
-            edge.require(edge.private(PENDING) == RELEASE, "unmanaged staged gateway")
+            edge.require(version(edge.private(PENDING)) <= version(job["Release"]), "unmanaged staged gateway")
             staged(job)
     try:
         health(job, active)
@@ -170,15 +219,64 @@ def inspect(job):
     return "ready" if active else "missing"
 
 
+def restart():
+    docker("compose", "up", "-d", "--no-deps", "--pull", "never", "--wait", "--wait-timeout",
+           "60", "--force-recreate", SERVICE, timeout=90)
+
+
+def upgrade(job, active=True):
+    # Stage outside the mounted directory. Keep the old binary and binding
+    # until the replacement confirms both its health and the primary route.
+    desired = inputs(job, HERE / "edge.json")
+    payload = binary(job["Release"])
+    edge.require(inspect(job) == ("outdated" if active else "missing"), "installation changed")
+    edge.require(desired == inputs(job, HERE / "edge.json"), "configuration changed")
+    with tempfile.TemporaryDirectory(dir=OVERLAY, prefix=".upgrade-") as work:
+        saved = {}
+        def replace(path, data, mode, owner=None):
+            temp = Path(work) / path.name
+            edge.write(temp, data, mode, owner)
+            old = None
+            if path.exists():
+                old = temp.with_suffix(".backup")
+                os.link(path, old)
+            saved[path] = old
+            temp.replace(path)
+
+        try:
+            if staged(job):
+                replace(GATE / "edge.json", json.dumps(desired[1]).encode(), 0o400, edge.UID)
+            replace(GATE / "axottle", payload, 0o555)
+            replace(OVERLAY / "activation.sha256", edge.snapshot(ROOT, OVERLAY).encode(), 0o400)
+            replace(OVERLAY / ".agent-release", receipt(job["Release"]), 0o400)
+            if active:
+                restart()
+                health(job, True)
+            else:
+                replace(PENDING, job["Release"].encode(), 0o400)
+        except Exception:
+            for path, backup in reversed(saved.items()):
+                if backup is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    backup.replace(path)
+            if active:
+                restart()
+            raise
+
+
 def install(job):
     config, cred, token = inputs(job, HERE / "edge.json")
     if not OVERLAY.exists():
-        payload = binary()
+        payload = binary(job["Release"])
         edge.require(inspect(job) == "missing", "primary changed while downloading")
         edge.require((config, cred, token) == inputs(job, HERE / "edge.json"), "configuration changed")
         edge.stage(ROOT, payload, config, cred, token, Path("/etc/ssl/certs/ca-certificates.crt").read_bytes())
-        edge.write(PENDING, RELEASE.encode(), 0o400)
-    staged(job)
+        edge.write(PENDING, job["Release"].encode(), 0o400)
+        edge.write(OVERLAY / ".agent-release", receipt(job["Release"]), 0o400)
+    elif not current(job["Release"]) or staged(job):
+        upgrade(job, active=False)
+    edge.require(not staged(job) and current(job["Release"]), "stale staging")
     # The stock installer rolls back a failed Caddy start. Also verify the
     # primary TLS route through localhost before accepting the new overlay.
     edge.activate(ROOT)
@@ -209,9 +307,12 @@ def operation(action):
             return "busy"
         job = json.loads(edge.private(HERE / "job.json"))
         state = inspect(job)
-        if action == "install" and state == "missing":
-            install(job)
-            return "ready"
+        if action == "install" and state in ("missing", "outdated"):
+            if state == "missing":
+                install(job)
+            else:
+                upgrade(job)
+            return inspect(job)
         return state
 
 

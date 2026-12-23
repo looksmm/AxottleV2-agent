@@ -22,10 +22,15 @@ const gatewayUnit = "axottle-partner-bootstrap.service"
 
 var gatewayHex = regexp.MustCompile("^[0-9a-f]{64}$")
 
+// Fallback for older panels. The Core packager sets this from VERSION.
+var gatewayDefaultRelease string
+var gatewayVersion = regexp.MustCompile(`^(0|[1-9][0-9]{0,7})(\.(0|[1-9][0-9]{0,7})){2}$`)
+
 type gatewayConfig struct {
 	deliveryIdentity
-	CoreURL, KeySHA256 string
-	key                string // never serialized to the job description or the task result
+	CoreURL, KeySHA256, Release string
+	PreviousSHA256              string `json:"PreviousSHA256,omitempty"`
+	key                         string // never serialized to the job description or the task result
 }
 
 type gatewayState struct {
@@ -50,20 +55,29 @@ func decodeGateway(raw []byte, install bool, p nativePolicy) (gatewayConfig, boo
 	fields := map[string]*string{"Domain": &c.Domain, "Origin": &c.Origin,
 		"Target": &c.Target, "Prefix": &c.Prefix, "CoreURL": &c.CoreURL,
 		"axottle_expected_agent_id": &agent}
+	var q struct{ Release, PreviousSHA256, KeySHA256 json.RawMessage }
+	if json.Unmarshal(raw, &q) != nil {
+		return gatewayConfig{}, false
+	}
+	if q.Release != nil {
+		fields["Release"] = &c.Release
+	} else {
+		c.Release = gatewayDefaultRelease
+	}
 	if install {
+		if q.PreviousSHA256 != nil {
+			fields["PreviousSHA256"] = &c.PreviousSHA256
+		}
 		fields["Key"] = &c.key
 	} else {
 		// A preflight for an unconfigured server has no expected key yet.
-		var q struct{ KeySHA256 json.RawMessage }
-		if json.Unmarshal(raw, &q) != nil {
-			return gatewayConfig{}, false
-		}
 		if q.KeySHA256 != nil {
 			fields["KeySHA256"] = &c.KeySHA256
 		}
 	}
 	_, hashRequired := fields["KeySHA256"]
-	if !deliveryStrings(raw, fields) || p.agentID == "" || agent != p.agentID ||
+	if !deliveryStrings(raw, fields) || !gatewayVersion.MatchString(c.Release) ||
+		q.PreviousSHA256 != nil && !gatewayHex.MatchString(c.PreviousSHA256) || p.agentID == "" || agent != p.agentID ||
 		c.CoreURL != p.sourcePanel || !validGatewayCore(c.CoreURL) || c.CoreURL == "https://"+c.Domain ||
 		!validDeliveryIdentity(c.deliveryIdentity) || hashRequired && !gatewayHex.MatchString(c.KeySHA256) {
 		return gatewayConfig{}, false
@@ -134,14 +148,14 @@ func (h deliveryHost) gateway(ctx context.Context, c gatewayConfig) gatewayState
 		return fail("prerequisites")
 	}
 	switch raw {
-	case "missing", "ready":
+	case "missing", "ready", "outdated":
 		state.Gateway = raw
 	case "busy", "activation", "conflict", "prerequisites":
 		return fail(raw)
 	default:
 		return fail("conflict")
 	}
-	if raw != "missing" || c.key == "" {
+	if raw == "ready" || c.key == "" {
 		return state
 	}
 	// Pass the node's registry credential only via a private file on /run.

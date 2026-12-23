@@ -175,6 +175,11 @@ func (h deliveryHost) apply(ctx context.Context, c deliveryConfig) (deliveryStat
 	install := c.Token != ""
 	staged, problem := h.prepare(ctx, c)
 	if problem != "" || !staged {
+		if problem == "kit_update" {
+			state.Installation = "update"
+			state.Installed = !h.missing(deliveryInventory)
+			return state, nil
+		}
 		state.Problem = problem
 		if problem == "" {
 			state.Installation = "staged"
@@ -188,7 +193,8 @@ func (h deliveryHost) apply(ctx context.Context, c deliveryConfig) (deliveryStat
 	raw, err := h.run(ctx, action, "/usr/bin/python3", "-I", "-B", deliveryKit+"/role.py")
 	var out deliveryState
 	if err != nil || strictTask([]byte(raw), &out) != nil || out.deliveryIdentity != c.deliveryIdentity ||
-		out.Problem != "" && out.Problem != "busy" ||
+		out.Problem != "" && out.Problem != "busy" &&
+			!((out.Problem == "page_stopped" || out.Problem == "page_unhealthy") && out.Installed && !out.HTTPS && !out.Synced && out.Installation == "") ||
 		out.Installation != "" && out.Installation != "failed" && out.Installation != "running" && out.Installation != "staged" ||
 		out.Pages < 0 || out.Days < 0 {
 		return deliveryState{}, errors.New("subscription role did not confirm the requested operation")
