@@ -173,7 +173,10 @@ def target(s, op):
     try:
         state = json.loads(run("docker", "inspect", "-f", "{{json .State}}", "remnawave-subscription-page"))
         result["Installed"] = True
-        require(state["Running"] and state["Health"]["Status"] == "healthy")
+        if not state.get("Running"):
+            return dict(result, Problem="page_stopped")
+        if (state.get("Health") or {}).get("Status") != "healthy":
+            return dict(result, Problem="page_unhealthy")
     except subprocess.CalledProcessError:
         return result
     try:

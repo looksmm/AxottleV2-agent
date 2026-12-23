@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-const gatewayCheck = `{"axottle_expected_agent_id":"ag_1","CoreURL":"https://core.example.org","Domain":"sub.example.org","Origin":"1.1.1.1","Target":"8.8.8.8","Prefix":""}`
+const gatewayCheck = `{"Release":"1.24.0","axottle_expected_agent_id":"ag_1","CoreURL":"https://core.example.org","Domain":"sub.example.org","Origin":"1.1.1.1","Target":"8.8.8.8","Prefix":""}`
 
 func TestSubscriptionGatewayEnvelope(t *testing.T) {
 	policy := nativePolicy{agentID: "ag_1", sourcePanel: "https://core.example.org"}
@@ -27,6 +27,8 @@ func TestSubscriptionGatewayEnvelope(t *testing.T) {
 			t.Fatal("secret disclosure or install with missing key")
 		}
 		for _, bad := range []string{
+			strings.Replace(raw, "1.24.0", "latest", 1),
+			strings.Replace(raw, "{", `{"PreviousSHA256":"short",`, 1),
 			strings.Replace(raw, `"ag_1"`, `"ag_2"`, 1),
 			strings.Replace(raw, "core.example", "other.example", 1),
 			strings.Replace(raw, "8.8.8.8", "1.1.1.1", 1),
@@ -111,7 +113,7 @@ func TestSubscriptionGatewayHost(t *testing.T) {
 	expect("failed", "conflict", 0)
 	worker = "unexpected-private-output"
 	expect("failed", "conflict", 0)
-	worker = "missing"
+	worker = "outdated"
 	fail = true
 	expect("failed", "activation", 1)
 	if entries, _ := os.ReadDir(f.path("/run")); len(entries) > 0 {

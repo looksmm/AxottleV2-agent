@@ -77,7 +77,8 @@ def refresh(state):
     desired, count = snapshot()
     if current.exists() and current.read_text().strip() == desired:
         return
-    if attempt.exists() and 0 <= time.time() - attempt.stat().st_mtime < 300:
+    if (attempt.exists() and attempt.read_text().strip() == desired
+            and 0 <= time.time() - attempt.stat().st_mtime < 300):
         return
     # Coalesce a burst of saves. Never reload on an incomplete or changing read.
     time.sleep(2)

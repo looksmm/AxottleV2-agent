@@ -342,3 +342,47 @@ assert calls[-1] == ("start", "--no-block")
 		t.Fatalf("packaged role rejected staged configuration: %v", err)
 	}
 }
+
+func TestDeliveryPageProblems(t *testing.T) {
+	f := deliveryTestHost(t)
+	f.expect(t, f.install, "running", "")
+	for _, problem := range []string{"page_stopped", "page_unhealthy"} {
+		f.reply = deliveryState{deliveryIdentity: f.check.deliveryIdentity, Installed: true, Problem: problem}
+		if !f.expect(t, f.check, "", problem).Installed {
+			t.Fatal("lost installed state")
+		}
+		f.reply.HTTPS = true
+		if _, err := f.apply(t.Context(), f.check); err == nil {
+			t.Fatal("contradictory status accepted")
+		}
+	}
+}
+
+func TestDeliveryScriptUpgrade(t *testing.T) {
+	f := deliveryTestHost(t)
+	f.expect(t, f.install, "running", "")
+	path := f.path(deliveryKit + "/refresh.py")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := bytes.Replace(data, []byte("if (attempt.exists() and attempt.read_text().strip() == desired\n            and 0 <= time.time() - attempt.stat().st_mtime < 300):"), []byte("if attempt.exists() and 0 <= time.time() - attempt.stat().st_mtime < 300:"), 1)
+	if bytes.Equal(data, old) || os.WriteFile(path, old, 0600) != nil {
+		t.Fatal("old fixture")
+	}
+	f.expect(t, f.check, "update", "")
+	if got, _ := os.ReadFile(path); !bytes.Equal(got, old) {
+		t.Fatal("check edited the script")
+	}
+	if err := os.WriteFile(path, append(bytes.Clone(old), ' '), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.expect(t, f.install, "", "conflict")
+	if err := os.WriteFile(path, old, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.expect(t, f.install, "running", "")
+	if got, _ := os.ReadFile(path); !bytes.Equal(got, data) {
+		t.Fatal("script was not upgraded")
+	}
+}
