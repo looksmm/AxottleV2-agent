@@ -73,6 +73,10 @@ func decodeWarpOptions(raw json.RawMessage) (warpOptions, error) {
 }
 
 func nodeStatusCommand(ctx context.Context, program string, args ...string) (string, bool) {
+	return boundedNodeOutput(ctx, 32<<10, program, args...)
+}
+
+func boundedNodeOutput(ctx context.Context, limit int, program string, args ...string) (string, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, program, args...)
@@ -82,12 +86,12 @@ func nodeStatusCommand(ctx context.Context, program string, args ...string) (str
 	if err != nil || cmd.Start() != nil {
 		return "", false
 	}
-	out, readErr := io.ReadAll(io.LimitReader(pipe, 32769))
-	if len(out) > 32768 || readErr != nil {
+	out, readErr := io.ReadAll(io.LimitReader(pipe, int64(limit)+1))
+	if len(out) > limit || readErr != nil {
 		_ = cmd.Process.Kill()
 	}
 	err = cmd.Wait()
-	if err != nil || readErr != nil || len(out) > 32768 {
+	if err != nil || readErr != nil || len(out) > limit {
 		return "", false
 	}
 	return string(out), true

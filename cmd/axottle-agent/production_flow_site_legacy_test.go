@@ -123,12 +123,16 @@ func TestLegacySiteTransition(t *testing.T) {
 		{"too late", "", false},
 		{"preflight", "probe", false},
 		{"socket conflict", "probe before", false},
+		{"shared socket", "probe before", false},
+		{"changed include", "probe before test test reload restored probe", false},
+		{"old worker", "probe before test reload after test reload restored probe", false},
+		{"rollback failed", "probe before test reload after test reload restored", false},
 		{"backup conflict", "probe before", false},
 		{"concurrent edit", "probe before", false},
-		{"invalid nginx", "probe before test test reload probe", false},
-		{"reload failed", "probe before test reload test reload probe", false},
-		{"public still up", "probe before test reload after test reload probe", false},
-		{"bad index", "probe before test reload after probe test reload probe", false},
+		{"invalid nginx", "probe before test test reload restored probe", false},
+		{"reload failed", "probe before test reload test reload restored probe", false},
+		{"public still up", "probe before test reload after test reload restored probe", false},
+		{"bad index", "probe before test reload after probe test reload restored probe", false},
 		{"edited during reload", "probe before test reload", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -167,6 +171,9 @@ func TestLegacySiteTransition(t *testing.T) {
 				write(path, "other")
 			}
 			var calls []string
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			reloads := 0
 			failure := errors.New("test failure")
 			ops := flowSiteOps{
 				dir: dir,
@@ -177,19 +184,46 @@ func TestLegacySiteTransition(t *testing.T) {
 					}
 					return nil
 				},
-				listeners: func(_ context.Context, site legacyFlowSite, after bool) error {
-					if len(site.tls) != 2 || site.tls[1] != "8.8.8.8:8443" {
-						t.Fatal("wrong listener")
+				verify: func(_ context.Context, file, body string) error {
+					if file != path || !siteStillMatches(file, body) {
+						t.Fatal("wrong configuration selected")
 					}
-					if after {
-						calls = append(calls, "after")
-					} else {
-						calls = append(calls, "before")
-					}
-					if tc.name == "socket conflict" || tc.name == "public still up" && after {
+					if tc.name == "shared socket" || tc.name == "changed include" && body == f.local {
 						return failure
 					}
 					return nil
+				},
+				sockets: func(c context.Context) (siteSockets, error) {
+					site := f.localSteps(raw)[0].site
+					switch {
+					case read(path) == f.local:
+						calls = append(calls, "after")
+						if tc.name == "public still up" || tc.name == "rollback failed" {
+							cancel()
+							return fakeSiteSockets(site, reloads), nil
+						}
+						site = f.localSteps(raw)[1].site
+						if tc.name == "old worker" {
+							cancel()
+							return fakeSiteSockets(site, 0), nil
+						}
+					case reloads > 0:
+						calls = append(calls, "restored")
+						if c.Err() != nil {
+							t.Fatal("rollback should have its own context")
+						}
+						if tc.name == "rollback failed" {
+							wrong := fakeSiteSockets(site, reloads)
+							wrong.master = "other"
+							return wrong, nil
+						}
+					default:
+						calls = append(calls, "before")
+						if tc.name == "socket conflict" {
+							site.tls = site.tls[:1]
+						}
+					}
+					return fakeSiteSockets(site, reloads), nil
 				},
 				check: func(context.Context) error {
 					calls = append(calls, "test")
@@ -202,6 +236,7 @@ func TestLegacySiteTransition(t *testing.T) {
 					return nil
 				},
 				reload: func(context.Context) error {
+					reloads++
 					calls = append(calls, "reload")
 					if tc.name == "edited during reload" {
 						write(path, "other")
@@ -213,7 +248,13 @@ func TestLegacySiteTransition(t *testing.T) {
 					return nil
 				},
 			}
-			err := r.transitionSite(t.Context(), f, mode, action, revision, deadline, 0640, ops)
+			err := r.transitionSite(ctx, f, mode, action, revision, deadline, 0640, ops)
+			if tc.name == "public still up" && (err == nil || !strings.Contains(err.Error(), "8.8.8.8:8443") || !strings.Contains(err.Error(), "workers replaced=true")) {
+				t.Fatalf("missing socket evidence: %v", err)
+			}
+			if tc.name == "rollback failed" && (err == nil || !strings.Contains(err.Error(), "rollback step")) {
+				t.Fatalf("missed rollback failure: %v", err)
+			}
 			if (err == nil) != tc.success || r.Valid != tc.success || r.Applied != (tc.name == "normalize") ||
 				strings.Join(calls, " ") != tc.calls || tc.success && r.FlowMode != "local" {
 				t.Fatalf("valid=%t applied=%t calls=%v err=%v", r.Valid, r.Applied, calls, err)
@@ -227,7 +268,7 @@ func TestLegacySiteTransition(t *testing.T) {
 				}
 			case "concurrent edit", "edited during reload":
 				want = "other"
-			case "check", "check failed":
+			case "check", "check failed", "shared socket", "socket conflict":
 				if _, err := os.Stat(backup); !os.IsNotExist(err) {
 					t.Fatal("check was not read-only")
 				}
@@ -257,11 +298,15 @@ func TestNormalizeRequiresRegisteredSite(t *testing.T) {
 func TestLocalSiteTLSListeners(t *testing.T) {
 	local := "LISTEN 0 511 127.0.0.1:8443 0.0.0.0:* users:((\"nginx\",pid=12,fd=7),(\"nginx\",pid=14,fd=7))\n"
 	public := strings.Replace(local, "127.0.0.1", "8.8.8.8", 1)
-	if !siteTLSListenersMatch(local+public, "8.8.8.8:8443") || !siteTLSListenersMatch(local, "") {
+	match := func(raw string, want ...string) bool {
+		s, err := parseSiteSockets(raw, "8443")
+		return err == nil && s.owners["12"] && s.owners["14"] && s.matches(legacyFlowSite{tls: want}, false)
+	}
+	if !match(local+public, "127.0.0.1:8443", "8.8.8.8:8443") || !match(local, "127.0.0.1:8443") {
 		t.Fatal("expected Nginx")
 	}
-	for _, s := range []string{"", local + public, public, local + local, strings.Replace(local, "nginx", "other", 1), strings.Replace(local, "127.0.0.1", "*", 1)} {
-		if siteTLSListenersMatch(s, "") {
+	for _, s := range []string{"", local + public, public, local + local, strings.Replace(local, "nginx", "other", 1), strings.Replace(local, "127.0.0.1", "*", 1), strings.Replace(local, "fd=7", "fd=x", 1), strings.Replace(local, "pid=12", "pid=0", 1), local + "malformed"} {
+		if match(s, "127.0.0.1:8443") {
 			t.Fatalf("unexpected owner or address accepted: %q", s)
 		}
 	}

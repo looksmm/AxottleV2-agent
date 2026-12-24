@@ -149,8 +149,11 @@ func (r *webConfigResult) flowSite(ctx context.Context, b siteBinding, action, v
 		reload: func(c context.Context) error {
 			return nginxCall(c, "systemctl", "reload", "--", "nginx.service")
 		},
-		listeners: checkLocalSiteListeners,
-		sockets:   readSiteSockets,
+		verify:  verifySiteConfig,
+		sockets: readSiteSockets,
+		confirmed: func(before, after siteSockets, elapsed time.Duration) {
+			r.Output += fmt.Sprintf("Nginx reload %s, before %s, after %s\n", elapsed.Round(time.Millisecond), before.summary(), after.summary())
+		},
 		probePublic: func(c context.Context) error {
 			for _, ip := range ips {
 				if err := siteIndexProbe(c, b.Domain, hash, "https://"+b.Domain+"/", ip.String()); err != nil {
@@ -160,14 +163,19 @@ func (r *webConfigResult) flowSite(ctx context.Context, b siteBinding, action, v
 			return nil
 		},
 	}
+	if action == "normalize_local" {
+		// 443 belongs to the Flow, not to the local Nginx site.
+		ops.sockets = readLocalSiteSockets
+	}
 	return r.transitionSite(ctx, f, state, action, revision, deadline, perm, ops)
 }
 
 type flowSiteOps struct {
 	dir                  string
 	probe, check, reload func(context.Context) error
-	listeners            func(context.Context, legacyFlowSite, bool) error
+	verify               func(context.Context, string, string) error
 	sockets              func(context.Context) (siteSockets, error)
+	confirmed            func(siteSockets, siteSockets, time.Duration)
 	probePublic          func(context.Context) error
 }
 
@@ -201,29 +209,20 @@ func (r *webConfigResult) transitionSite(ctx context.Context, f flowSiteForms, s
 	if next == "" || revision == "" || revision != r.Revision || deadline <= time.Now().Unix() || deadline > time.Now().Unix()+90 {
 		return errors.New("expired or invalid site transition")
 	}
-	if action == "normalize_public" {
-		if err := f.normalizePublic(ctx, ops, r.Path, r.Content, perm, deadline); err != nil {
+	if action == "normalize_public" || action == "normalize_local" {
+		if err := f.normalizeSite(ctx, ops, r.Path, r.Content, perm, deadline); err != nil {
 			return err
 		}
 		r.recordTransition(next, mode)
 		return nil
 	}
-	normalize := action == "normalize_local"
-	if action == "flow_release" || normalize {
+	if action == "flow_release" {
 		if err := ops.probe(ctx); err != nil {
 			return err
 		}
 	}
 	old := []byte(r.Content)
 	if next != r.Content {
-		if normalize {
-			if err := ops.listeners(ctx, f.legacy, false); err != nil {
-				return err
-			}
-			if err := backupFlowSite(ops.dir, old); err != nil {
-				return err
-			}
-		}
 		latest, err := readBoundedRegularFile(r.Path, 256<<10)
 		if err != nil || !bytes.Equal(latest, old) || deadline <= time.Now().Unix() || ctx.Err() != nil {
 			return errors.New("site changed during handoff")
@@ -231,9 +230,6 @@ func (r *webConfigResult) transitionSite(ctx context.Context, f flowSiteForms, s
 		e := replaceNodeFile(r.Path, []byte(next), perm)
 		if e == nil {
 			e = ops.reloadChecked(ctx)
-		}
-		if e == nil && normalize {
-			e = ops.listeners(ctx, f.legacy, true)
 		}
 		if e == nil && action != "flow_restore" {
 			e = ops.probe(ctx)
@@ -250,9 +246,6 @@ func (r *webConfigResult) transitionSite(ctx context.Context, f flowSiteForms, s
 			}
 			if err = replaceNodeFile(r.Path, old, perm); err == nil {
 				err = ops.reloadChecked(recovery)
-			}
-			if err == nil && normalize {
-				err = ops.probe(recovery)
 			}
 			return errors.Join(e, err)
 		}

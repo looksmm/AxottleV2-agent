@@ -30,6 +30,7 @@ type webConfigResult struct {
 	Serial        string   `json:"serial,omitempty"`
 	FlowMode      string   `json:"flow_mode,omitempty"`
 	LegacyPublic  bool     `json:"legacy_public,omitempty"`
+	Exclusive8443 bool     `json:"exclusive_8443,omitempty"`
 	Service       string   `json:"service"`
 	Path          string   `json:"path"`
 	Content       string   `json:"content"`
@@ -285,6 +286,13 @@ func inspectWebConfig(ctx context.Context, policy nativePolicy, raw json.RawMess
 		_, r.Valid = nodeStatusCommand(ctx, cmd, args...)
 		if r.Valid {
 			r.Output = "Синтаксис корректен."
+			if binding != nil && strings.Contains(r.Content, "8443") {
+				if err := verifySiteConfig(ctx, r.Path, r.Content); err != nil {
+					r.Output += " " + err.Error()
+				} else {
+					r.Exclusive8443 = true
+				}
+			}
 		} else if _, err := os.Stat(cmd); errors.Is(err, os.ErrNotExist) {
 			r.Output = "Веб-сервер отсутствует на ноде."
 		} else {
