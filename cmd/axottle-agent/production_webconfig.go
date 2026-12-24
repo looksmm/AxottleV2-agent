@@ -29,6 +29,7 @@ type webConfigResult struct {
 	Issuer        string   `json:"issuer,omitempty"`
 	Serial        string   `json:"serial,omitempty"`
 	FlowMode      string   `json:"flow_mode,omitempty"`
+	LegacyPublic  bool     `json:"legacy_public,omitempty"`
 	Service       string   `json:"service"`
 	Path          string   `json:"path"`
 	Content       string   `json:"content"`
@@ -39,6 +40,13 @@ type webConfigResult struct {
 	HTTP4         bool     `json:"nginx_http4,omitempty"`
 	HTTP6         bool     `json:"nginx_http6,omitempty"`
 	Output        string   `json:"output,omitempty"`
+}
+
+// CDN origins have their own publisher. Never let a Flow or a web editor
+// take ownership of the origin's proxy configuration.
+func registeredSitePath(b siteBinding, path, action string) bool {
+	return path == siteConfigPath(nodeNginxDir, b.Domain) ||
+		action == "read" && path == productionSiteRuntime().cdnPath(b.Domain)
 }
 
 func inspectWebConfig(ctx context.Context, policy nativePolicy, raw json.RawMessage) (webConfigResult, error) {
@@ -54,7 +62,7 @@ func inspectWebConfig(ctx context.Context, policy nativePolicy, raw json.RawMess
 		return r, errors.New("web server inspection requires a registered node and valid parameters")
 	}
 	edit := q.Action == "validate" || q.Action == "apply"
-	flow := q.Action == "flow_check" || q.Action == "flow_stage" || q.Action == "flow_release" || q.Action == "flow_restore" || q.Action == "normalize_local"
+	flow := q.Action == "flow_check" || q.Action == "flow_stage" || q.Action == "flow_release" || q.Action == "flow_restore" || q.Action == "normalize_local" || q.Action == "normalize_public"
 	if q.Action != "read" && q.Action != "inspect" && !edit && !flow {
 		return r, errors.New("unknown web server configuration operation")
 	}
@@ -97,7 +105,7 @@ func inspectWebConfig(ctx context.Context, policy nativePolicy, raw json.RawMess
 			return r, err
 		}
 		for _, b := range sites {
-			if q.Path == siteConfigPath(nodeNginxDir, b.Domain) {
+			if registeredSitePath(b, q.Path, q.Action) {
 				binding = &b
 				r.Path = q.Path
 				break
@@ -147,7 +155,7 @@ func inspectWebConfig(ctx context.Context, policy nativePolicy, raw json.RawMess
 			r.Version, _ = loadActive(filepath.Join(nodeSiteDir, binding.Slug), "current")
 		}
 		out, ok := nodeStatusCommand(ctx, "ss", "-Hltnp", "sport", "=", "80")
-		if !ok && q.Action == "normalize_local" {
+		if !ok && (q.Action == "normalize_local" || q.Action == "normalize_public") {
 			return r, errors.New("cannot verify Nginx HTTP listeners")
 		}
 		for line := range strings.SplitSeq(out, "\n") {

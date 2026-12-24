@@ -79,7 +79,7 @@ func TestLegacySiteRejectsOtherDirectives(t *testing.T) {
 		"trailing":           {"\n}\n", "\n}\nserver {}"},
 		"public":             {"8.8.8.8:8443", "8.8.4.4:8443"},
 		"wildcard":           {"8.8.8.8:8443", "8443"},
-		"public 443":         {"8.8.8.8:8443", "8.8.8.8:443"},
+		"foreign 443":        {"8.8.8.8:8443", "8.8.4.4:443"},
 		"extra http":         {"listen 8.8.8.8", "listen 80; listen 8.8.8.8"},
 		"remote backend":     {"127.0.0.1:8080", "8.8.4.4:8080"},
 		"duplicate backend":  {":8080;", ":8080; listen 127.0.0.2:8080;"},
@@ -178,7 +178,7 @@ func TestLegacySiteTransition(t *testing.T) {
 					return nil
 				},
 				listeners: func(_ context.Context, site legacyFlowSite, after bool) error {
-					if site.publicTLS != "8.8.8.8:8443" {
+					if len(site.tls) != 2 || site.tls[1] != "8.8.8.8:8443" {
 						t.Fatal("wrong listener")
 					}
 					if after {

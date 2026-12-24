@@ -22,10 +22,15 @@ import (
 type flowSiteForms struct {
 	plain, public, staged, local string
 	legacy                       legacyFlowSite
+	addresses                    []netip.Addr
 }
 
 func flowSiteTemplates(b siteBinding, current string, ips []netip.Addr, v4, v6 bool) (flowSiteForms, string) {
 	var forms flowSiteForms
+	if !siteDomain(b.Domain) || !siteSlug.MatchString(b.Slug) {
+		return forms, ""
+	}
+	forms.addresses = ips
 	root := filepath.Join(nodeSiteDir, b.Slug, "current")
 	legacy, old := parseLegacyFlowSite(current, b.Domain, root, ips, v4, v6)
 	ip := siteListenIP(current)
@@ -59,14 +64,20 @@ func flowSiteTemplates(b siteBinding, current string, ips []netip.Addr, v4, v6 b
 	}
 	if old {
 		forms.legacy = legacy
-		return forms, "local"
+		return forms, legacy.mode()
 	}
 	return forms, ""
 }
 
 func (f flowSiteForms) next(state, action string) (string, string) {
-	if f.legacy.backend != "" {
+	if f.legacy.managed() {
 		// A Flow handoff must never implicitly retire a public 8443.
+		if state != f.legacy.mode() {
+			return "", ""
+		}
+		if (state == "public" || state == "staged") && action == "normalize_public" {
+			return f.public, "public"
+		}
 		if state == "local" && action == "normalize_local" {
 			return f.local, "local"
 		}
@@ -121,6 +132,9 @@ func (r *webConfigResult) flowSite(ctx context.Context, b siteBinding, action, v
 	}
 	slices.SortFunc(ips, netip.Addr.Compare)
 	ips = slices.Compact(ips)
+	// Some dual-stack installs published only A records, but also serve a
+	// specific IPv6 on 443. Keep it only after independent interface proof.
+	ips = existingSiteIPv6(r.Content, ips, localCascadeAddress)
 	f, state := flowSiteTemplates(b, r.Content, ips, r.HTTP4, r.HTTP6)
 	if state == "" {
 		return errors.New("unrecognized site configuration")
@@ -136,6 +150,15 @@ func (r *webConfigResult) flowSite(ctx context.Context, b siteBinding, action, v
 			return nginxCall(c, "systemctl", "reload", "--", "nginx.service")
 		},
 		listeners: checkLocalSiteListeners,
+		sockets:   readSiteSockets,
+		probePublic: func(c context.Context) error {
+			for _, ip := range ips {
+				if err := siteIndexProbe(c, b.Domain, hash, "https://"+b.Domain+"/", ip.String()); err != nil {
+					return fmt.Errorf("public HTTPS site on %s: %w", ip, err)
+				}
+			}
+			return nil
+		},
 	}
 	return r.transitionSite(ctx, f, state, action, revision, deadline, perm, ops)
 }
@@ -144,6 +167,8 @@ type flowSiteOps struct {
 	dir                  string
 	probe, check, reload func(context.Context) error
 	listeners            func(context.Context, legacyFlowSite, bool) error
+	sockets              func(context.Context) (siteSockets, error)
+	probePublic          func(context.Context) error
 }
 
 func (ops flowSiteOps) reloadChecked(ctx context.Context) error {
@@ -154,8 +179,16 @@ func (ops flowSiteOps) reloadChecked(ctx context.Context) error {
 }
 
 func (r *webConfigResult) transitionSite(ctx context.Context, f flowSiteForms, state, action, revision string, deadline int64, perm os.FileMode, ops flowSiteOps) error {
-	r.Valid, r.Applied = false, false
+	r.Valid, r.Applied, r.LegacyPublic = false, false, false
 	if action == "flow_check" {
+		if len(f.legacy.https) != 0 {
+			if _, err := f.checkPublic(ctx, ops); err != nil {
+				return err
+			}
+			// A transit still using its public site must not acquire a new
+			// dependency on the legacy socket scheduled for retirement.
+			r.LegacyPublic = true
+		}
 		if state == "local" || state == "staged" {
 			if err := ops.probe(ctx); err != nil {
 				return err
@@ -167,6 +200,13 @@ func (r *webConfigResult) transitionSite(ctx context.Context, f flowSiteForms, s
 	next, mode := f.next(state, action)
 	if next == "" || revision == "" || revision != r.Revision || deadline <= time.Now().Unix() || deadline > time.Now().Unix()+90 {
 		return errors.New("expired or invalid site transition")
+	}
+	if action == "normalize_public" {
+		if err := f.normalizePublic(ctx, ops, r.Path, r.Content, perm, deadline); err != nil {
+			return err
+		}
+		r.recordTransition(next, mode)
+		return nil
 	}
 	normalize := action == "normalize_local"
 	if action == "flow_release" || normalize {
@@ -221,9 +261,13 @@ func (r *webConfigResult) transitionSite(ctx context.Context, f flowSiteForms, s
 			return err
 		}
 	}
+	r.recordTransition(next, mode)
+	return nil
+}
+
+func (r *webConfigResult) recordTransition(next, mode string) {
 	r.Revision = fmt.Sprintf("%x", sha256.Sum256([]byte(next)))
 	r.Content = next
 	r.FlowMode = mode
 	r.Valid, r.Applied = true, true
-	return nil
 }

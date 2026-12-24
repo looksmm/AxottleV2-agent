@@ -58,7 +58,7 @@ func movedSiteConfig(b siteBinding, current, domain string, ips []netip.Addr) (s
 			}
 		}
 	}
-	if mode == "" || mode == "staged" || !siteDomain(domain) {
+	if mode == "" || mode == "staged" || forms.legacy.managed() || !siteDomain(domain) {
 		return "", "", errors.New("конфигурация сайта изменена вручную, занята Flow или не совпадает с адресами DNS")
 	}
 	next := strings.Replace(current, "listen 127.0.0.1:8080;", "listen 127.0.0.2:8080;", 1)

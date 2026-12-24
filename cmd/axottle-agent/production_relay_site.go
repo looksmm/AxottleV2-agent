@@ -234,28 +234,7 @@ func (m relayManager) reloadStream(ctx context.Context, unit string) error {
 	if e != nil || err != nil || pid <= 1 {
 		return errors.New("Не удалось определить процесс Nginx Stream")
 	}
-	children := fmt.Sprintf("/proc/%d/task/%d/children", pid, pid)
-	workers := func() (map[string]bool, error) {
-		data, err := os.ReadFile(children)
-		if err != nil {
-			return nil, err
-		}
-		live := map[string]bool{}
-		for _, id := range strings.Fields(string(data)) {
-			cmd, err := os.ReadFile("/proc/" + id + "/cmdline")
-			if os.IsNotExist(err) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			if strings.Contains(string(cmd), "nginx: worker process") && !strings.Contains(string(cmd), "shutting down") {
-				live[id] = true
-			}
-		}
-		return live, nil
-	}
-	before, err := workers()
+	before, err := nginxActiveWorkers(pid)
 	if err != nil || len(before) == 0 {
 		return errors.New("Не удалось проверить рабочие процессы Nginx Stream")
 	}
@@ -273,7 +252,7 @@ func (m relayManager) reloadStream(ctx context.Context, unit string) error {
 		case <-deadline.C:
 			return errors.New("Nginx Stream не подтвердил смену обработчиков")
 		case <-ticker.C:
-			active, err := workers()
+			active, err := nginxActiveWorkers(pid)
 			if err != nil {
 				return err
 			}
