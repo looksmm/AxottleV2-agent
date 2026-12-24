@@ -54,7 +54,7 @@ func inspectWebConfig(ctx context.Context, policy nativePolicy, raw json.RawMess
 		return r, errors.New("web server inspection requires a registered node and valid parameters")
 	}
 	edit := q.Action == "validate" || q.Action == "apply"
-	flow := q.Action == "flow_check" || q.Action == "flow_stage" || q.Action == "flow_release" || q.Action == "flow_restore"
+	flow := q.Action == "flow_check" || q.Action == "flow_stage" || q.Action == "flow_release" || q.Action == "flow_restore" || q.Action == "normalize_local"
 	if q.Action != "read" && q.Action != "inspect" && !edit && !flow {
 		return r, errors.New("unknown web server configuration operation")
 	}
@@ -73,6 +73,23 @@ func inspectWebConfig(ctx context.Context, policy nativePolicy, raw json.RawMess
 		return r, errors.New("unknown web service")
 	}
 	r.Service = q.Service
+	if edit || flow {
+		if !policy.nodeServices || policy.ReceiptDir == "" {
+			return r, errors.New("для редактирования нужна регистрация администратора ноды")
+		}
+		if flow && (q.Service != "nginx.service" || q.Content != "" || q.Version == "") {
+			return r, errors.New("expected a registered site")
+		}
+		if edit && (len(q.Content) == 0 || len(q.Content) > 256<<10 || !utf8.ValidString(q.Content) || strings.ContainsRune(q.Content, 0)) {
+			return r, errors.New("неверный размер или кодировка конфигурации")
+		}
+		// Pin the binding under the same lock as site publication and removal.
+		lock, e := lockServiceChanges(policy.ReceiptDir)
+		if e != nil {
+			return r, e
+		}
+		defer lock.Close()
+	}
 	var binding *siteBinding
 	if q.Service == "nginx.service" && q.Path != "" && filepath.Dir(q.Path) == nodeNginxDir && policy.nodeServices && policy.ReceiptDir != "" {
 		sites, err := activeSiteBindings(policy)
@@ -90,31 +107,18 @@ func inspectWebConfig(ctx context.Context, policy nativePolicy, raw json.RawMess
 	if q.Path != "" && q.Path != r.Path {
 		return r, errors.New("select the service's main configuration file")
 	}
+	if flow && binding == nil {
+		return r, errors.New("expected a registered site")
+	}
 	if err := trustedSiteDir(filepath.Dir(r.Path)); err != nil {
-		if !edit && errors.Is(err, os.ErrNotExist) {
+		if !edit && !flow && errors.Is(err, os.ErrNotExist) {
 			r.Output = "Конфигурация отсутствует на ноде."
 			return r, nil
 		}
 		return r, err
 	}
-	if flow && (binding == nil || q.Content != "" || q.Version == "") {
-		return r, errors.New("expected a registered site")
-	}
-	if edit || flow {
-		if !policy.nodeServices || policy.ReceiptDir == "" {
-			return r, errors.New("для редактирования нужна регистрация администратора ноды")
-		}
-		if !flow && len(q.Content) == 0 || len(q.Content) > 256<<10 || !utf8.ValidString(q.Content) || strings.ContainsRune(q.Content, 0) {
-			return r, errors.New("неверный размер или кодировка конфигурации")
-		}
-		lock, e := lockServiceChanges(policy.ReceiptDir)
-		if e != nil {
-			return r, e
-		}
-		defer lock.Close()
-	}
 	f, err := os.OpenFile(r.Path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if !edit && errors.Is(err, os.ErrNotExist) {
+	if !edit && !flow && errors.Is(err, os.ErrNotExist) {
 		r.Output = "Конфигурация отсутствует на ноде."
 		return r, nil
 	}
@@ -139,7 +143,13 @@ func inspectWebConfig(ctx context.Context, policy nativePolicy, raw json.RawMess
 	r.Files = []string{r.Path}
 	r.Revision = fmt.Sprintf("%x", sha256.Sum256(data))
 	if binding != nil {
-		out, _ := nodeStatusCommand(ctx, "ss", "-Hltnp", "sport", "=", "80")
+		if q.Action == "read" {
+			r.Version, _ = loadActive(filepath.Join(nodeSiteDir, binding.Slug), "current")
+		}
+		out, ok := nodeStatusCommand(ctx, "ss", "-Hltnp", "sport", "=", "80")
+		if !ok && q.Action == "normalize_local" {
+			return r, errors.New("cannot verify Nginx HTTP listeners")
+		}
 		for line := range strings.SplitSeq(out, "\n") {
 			fields := strings.Fields(line)
 			if len(fields) >= 6 && strings.Contains(fields[5], `("nginx",pid=`) {
