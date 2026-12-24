@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -82,17 +81,17 @@ func (m relayManager) units(q tcprelay.Config) [2]string {
 	return [2]string{marker + fmt.Sprintf(`[Unit]
 Description=Axottle TCP relay listener
 [Socket]
-ListenStream=%s:%d
+ListenStream=%s
 NoDelay=yes
 FreeBind=yes
 [Install]
 WantedBy=sockets.target
-`, q.ListenIP, q.Port), marker + fmt.Sprintf(`[Unit]
+`, q.Listener()), marker + fmt.Sprintf(`[Unit]
 Description=Axottle TCP relay
 Requires=%s.socket
 After=%s.socket
 [Service]
-ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=%d %s:443
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=%d %s
 DynamicUser=yes
 NoNewPrivileges=yes
 PrivateTmp=yes
@@ -107,7 +106,7 @@ RestrictSUIDSGID=yes
 CapabilityBoundingSet=
 Restart=on-failure
 RestartSec=2
-`, m.unit, m.unit, q.Limit, q.TargetIP)}
+`, m.unit, m.unit, q.Limit, q.Upstream())}
 }
 
 func writeNewUnit(path, body string) error {
@@ -182,35 +181,43 @@ WantedBy=multi-user.target
 `, name, f.paths[1])
 		f.contents[1] = marker + fmt.Sprintf(`load_module /usr/lib/nginx/modules/ngx_stream_module.so;
 daemon off;
-worker_processes 1;
+worker_processes auto;
 pid nginx.pid;
 error_log stderr error;
 events { worker_connections %d; }
 stream {
     limit_conn_zone $server_addr zone=listener:1m;
     server {
-        listen %s:%d;
+        listen %s;
         limit_conn listener %d;
         tcp_nodelay on;
         proxy_connect_timeout 6s;
         proxy_timeout 1h;
         proxy_socket_keepalive on;
-        proxy_pass %s:443;
+        proxy_pass %s;
     }
 }
-`, 2*q.Limit+128, q.ListenIP, q.Port, q.Limit, q.TargetIP)
+`, 2*q.Limit+128, q.Listener(), q.Limit, q.Upstream())
 		if q.Site != nil {
 			// Only the configured bridge name leaves the machine. All other
 			// inputs go to the local TLS handler, including missing SNI.
 			f.contents[1] = strings.Replace(f.contents[1], "stream {", fmt.Sprintf(`stream {
     map $ssl_preread_server_name $destination {
         default 127.0.0.1:8443;
-        "%s" %s:443;
-    }`, q.ServerName, q.TargetIP), 1)
-			f.contents[1] = strings.Replace(f.contents[1], "proxy_pass "+q.TargetIP+":443;", `ssl_preread on;
+        "%s" %s;
+    }`, q.ServerName, q.Upstream()), 1)
+			f.contents[1] = strings.Replace(f.contents[1], "proxy_pass "+q.Upstream()+";", `ssl_preread on;
         preread_timeout 5s;
         proxy_pass $destination;`, 1)
 		}
+	}
+	// Preserve the exact service files and sandbox of IPv4-only pairs.
+	if strings.Contains(q.TargetIP, ":") || strings.Contains(q.ListenIP, ":") {
+		i := 1
+		if nginx {
+			i = 0
+		}
+		f.contents[i] = strings.Replace(f.contents[i], "AF_INET AF_UNIX", "AF_INET AF_INET6 AF_UNIX", 1)
 	}
 	for i, name := range f.names {
 		if name != "" {
@@ -219,6 +226,21 @@ stream {
 	}
 	f.start = f.names[0]
 	return f
+}
+
+// Only accept a byte-for-byte match to a previously generated file pair.
+// Inspect and remove stay read-only with respect to the old configuration.
+func (m relayManager) installed(ctx context.Context, want relayFiles) (relayFiles, bool, error) {
+	ok, err := m.owned(ctx, want)
+	if err == nil || !want.nginx {
+		return want, ok, err
+	}
+	old := want
+	old.contents[1] = strings.Replace(old.contents[1], "worker_processes auto;", "worker_processes 1;", 1)
+	if exists, e := m.owned(ctx, old); e == nil && exists {
+		return old, true, nil
+	}
+	return want, false, err
 }
 
 func (m relayManager) owned(ctx context.Context, f relayFiles) (bool, error) {
@@ -264,7 +286,7 @@ func (m relayManager) run(ctx context.Context, q tcprelay.Config, action string)
 		return errors.New("Неизвестный тип Relay")
 	}
 	f := m.files(q, q.Backend == tcprelay.Nginx)
-	have, err := m.owned(ctx, f)
+	installed, have, err := m.installed(ctx, f)
 	if err != nil {
 		return err
 	}
@@ -275,7 +297,7 @@ func (m relayManager) run(ctx context.Context, q tcprelay.Config, action string)
 		return m.inspect(ctx, f)
 	}
 	other := m.files(q, !f.nginx)
-	previous, err := m.owned(ctx, other)
+	other, previous, err := m.installed(ctx, other)
 	if err != nil {
 		return err
 	}
@@ -286,7 +308,7 @@ func (m relayManager) run(ctx context.Context, q tcprelay.Config, action string)
 		if !have {
 			return nil
 		}
-		return m.uninstall(ctx, f)
+		return m.uninstall(ctx, installed)
 	}
 	if action != "relay.apply" {
 		return errors.New("Неизвестная операция Relay")
@@ -295,7 +317,7 @@ func (m relayManager) run(ctx context.Context, q tcprelay.Config, action string)
 		return err
 	}
 	if !previous && !have {
-		l, e := net.Listen("tcp4", net.JoinHostPort(q.ListenIP, strconv.Itoa(q.Port)))
+		l, e := net.Listen("tcp", q.Listener())
 		if e != nil {
 			return errors.New("Адрес Relay недоступен или порт уже занят")
 		}
@@ -307,6 +329,15 @@ func (m relayManager) run(ctx context.Context, q tcprelay.Config, action string)
 		}
 	} else if st, e := os.Stat("/usr/lib/systemd/systemd-socket-proxyd"); e != nil || st.Mode()&0111 == 0 {
 		return errors.New("На сервере отсутствует systemd-socket-proxyd")
+	}
+	if have && installed.contents != f.contents {
+		if err = replaceRelayFile(f.paths[1], installed.contents[1], f.contents[1]); err != nil {
+			return err
+		}
+		if err = m.reloadStream(ctx, f.start); err != nil {
+			restore := replaceRelayFile(f.paths[1], f.contents[1], installed.contents[1])
+			return errors.Join(err, restore)
+		}
 	}
 	if !have {
 		for i, path := range f.paths {
