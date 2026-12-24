@@ -3,7 +3,7 @@ module github.com/looksmm/AxottleV2-agent
 go 1.26.12
 
 require (
-	github.com/looksmm/AxottleV2-sdk v0.0.0-20261223024627-bd6e9220ddf8
+	github.com/looksmm/AxottleV2-sdk v0.0.0-20261224043023-d7c43e0c8a45
 	golang.org/x/crypto v0.58.0
 	golang.org/x/sys v0.49.0
 	gopkg.in/yaml.v3 v3.0.1

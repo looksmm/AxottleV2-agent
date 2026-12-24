@@ -73,7 +73,7 @@ func verifyHAFile(s haState) error {
 	if e != nil {
 		return e
 	}
-	if len(names) == 0 || !bytes.Equal(actual, expected) {
+	if len(names) == 0 || !matchesHAConfig(actual, expected) {
 		return errors.New("конфигурация HAProxy на диске изменилась вне этой транзакции")
 	}
 	return nil

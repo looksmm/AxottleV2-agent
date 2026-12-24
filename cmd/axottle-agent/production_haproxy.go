@@ -22,7 +22,16 @@ import (
 
 const haStateDir = "/var/lib/axottle-agent/haproxy"
 const haUnit = "axottle-haproxy.service"
-const haPreamble = "global\n  log stdout format raw local0\n  maxconn 100000\n  stats socket /var/lib/axottle-agent/haproxy/admin.sock mode 600 level admin\n  stats timeout 2s\n\ndefaults\n  mode tcp\n  log global\n  timeout connect 5s\n  timeout client 1m\n  timeout server 1m\n\n"
+const haBase = "global\n  log stdout format raw local0\n  maxconn 100000\n  stats socket /var/lib/axottle-agent/haproxy/admin.sock mode 600 level admin\n  stats timeout 2s\n\ndefaults\n  mode tcp\n  log global\n  timeout connect 5s\n"
+const haLegacyPreamble = haBase + "  timeout client 1m\n  timeout server 1m\n\n"
+const haPreamble = haBase + "  option tcpka\n  timeout client 1h\n  timeout server 1h\n  timeout tunnel 1h\n\n"
+
+// The previous exact renderer remains valid until the next managed apply.
+// Never ignore differences in the listener or backend definitions.
+func matchesHAConfig(got, want []byte) bool {
+	return bytes.Equal(got, want) || bytes.HasPrefix(got, []byte(haLegacyPreamble)) && bytes.HasPrefix(want, []byte(haPreamble)) &&
+		bytes.Equal(got[len(haLegacyPreamble):], want[len(haPreamble):])
+}
 
 type haStatus struct {
 	Installed     bool   `json:"installed"`
@@ -203,15 +212,15 @@ func haConfiguration(dir string, status haStatus) (haStatus, error) {
 				return status, nil
 			}
 			c.render(&expected, flow, f.Hash, state.Drained[flow+":"+c.Block])
-			if expected.Len() > len(cfg) {
+			if expected.Len() > len(cfg)+len(haPreamble)-len(haLegacyPreamble) {
 				break
 			}
 		}
-		if expected.Len() > len(cfg) {
+		if expected.Len() > len(cfg)+len(haPreamble)-len(haLegacyPreamble) {
 			break
 		}
 	}
-	if !bytes.Equal(cfg, expected.Bytes()) {
+	if !matchesHAConfig(cfg, expected.Bytes()) {
 		status.State = "invalid"
 		status.Error = "HAProxy configuration differs from the applied Flow"
 	} else {

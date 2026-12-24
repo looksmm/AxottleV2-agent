@@ -138,9 +138,11 @@ func (m relayManager) changeSite(ctx context.Context, from, to tcprelay.Config) 
 
 func (m relayManager) reconcileSite(ctx context.Context, from, to tcprelay.Config) error {
 	next, prev := m.files(to, true), m.files(from, true)
-	have, e := m.owned(ctx, next)
+	actual, have, e := m.installed(ctx, next)
 	if e != nil || !have {
-		if ok, err := m.owned(ctx, prev); err != nil || !ok {
+		var ok bool
+		actual, ok, e = m.installed(ctx, prev)
+		if e != nil || !ok {
 			return errors.New("Не подтверждена исходная конфигурация Nginx Stream")
 		}
 	}
@@ -173,8 +175,8 @@ func (m relayManager) reconcileSite(ctx context.Context, from, to tcprelay.Confi
 			return e
 		}
 	}
-	if !have {
-		if e = replaceRelayFile(next.paths[1], prev.contents[1], next.contents[1]); e != nil {
+	if actual.contents != next.contents {
+		if e = replaceRelayFile(next.paths[1], actual.contents[1], next.contents[1]); e != nil {
 			return e
 		}
 	}

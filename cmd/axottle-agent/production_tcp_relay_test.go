@@ -167,3 +167,56 @@ func TestRelaySystemdLoopback(t *testing.T) {
 		t.Fatal("listener survived removal")
 	}
 }
+
+func TestRelayIPv6TargetAndUpgrade(t *testing.T) {
+	q := tcprelay.Config{Backend: tcprelay.Nginx, ListenIP: "1.2.3.4", Port: 443, TargetIP: "2606:4700:4700::1111", TargetPort: 9443, Limit: 256, ServerName: "bridge.example.org"}
+	m := relayManager{dir: t.TempDir(), unit: relayUnit, owner: "node"}
+	if !q.Valid() {
+		t.Fatal(q)
+	}
+	for _, nginx := range []bool{false, true} {
+		f := m.files(q, nginx)
+		joint := strings.Join(f.contents[:], "\n")
+		if !strings.Contains(joint, "[2606:4700:4700::1111]:9443") || !strings.Contains(joint, "AF_INET6") || nginx && !strings.Contains(joint, "worker_processes auto;") {
+			t.Fatal(joint)
+		}
+	}
+	q.Site = &tcprelay.Site{Domain: "site.example.org", Template: "inkdown", Unknown: "reject"}
+	if !strings.Contains(m.files(q, true).contents[1], "[2606:4700:4700::1111]:9443;") {
+		t.Fatal("lost SNI map upstream")
+	}
+	q.Site = nil
+	q.TargetIP = "5.6.7.8"
+	q.TargetPort = 0
+	f := m.files(q, true)
+	m.ctl = func(ctx context.Context, args ...string) (string, error) {
+		return "FragmentPath=" + f.paths[0] + "\nDropInPaths=\n", nil
+	}
+	for i, s := range f.contents {
+		if err := os.WriteFile(f.paths[i], []byte(strings.Replace(s, "worker_processes auto;", "worker_processes 1;", 1)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, ok, err := m.installed(t.Context(), f)
+	if !ok || err != nil || old.contents == f.contents {
+		t.Fatal(ok, err)
+	}
+	if err := os.WriteFile(f.paths[1], []byte(old.contents[1]+"# changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := m.installed(t.Context(), f); ok || err == nil {
+		t.Fatal("foreign edit")
+	}
+}
+
+func TestHATunnelAndPriorConfig(t *testing.T) {
+	for _, setting := range []string{"option tcpka", "timeout tunnel 1h", "timeout server 1h", "timeout client 1h"} {
+		if !strings.Contains(haPreamble, setting) {
+			t.Fatal(setting)
+		}
+	}
+	want := []byte(haPreamble + "listener")
+	if !matchesHAConfig(want, want) || !matchesHAConfig([]byte(haLegacyPreamble+"listener"), want) || matchesHAConfig([]byte(haLegacyPreamble+"changed"), want) {
+		t.Fatal("HAProxy upgrade comparison")
+	}
+}
