@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -45,50 +44,142 @@ func backupFlowSite(dir string, old []byte) error {
 	return d.Sync()
 }
 
-func siteTLSListenersMatch(raw, public string) bool {
-	want := map[string]bool{primarySiteIP + ":8443": true}
-	if public != "" {
-		want[public] = true
-	}
-	for line := range strings.SplitSeq(strings.TrimSpace(raw), "\n") {
-		f := strings.Fields(line)
-		if len(f) < 6 || f[0] != "LISTEN" || !want[f[3]] ||
-			!strings.Contains(line, `("nginx",pid=`) || strings.Count(line, `("nginx",pid=`) != strings.Count(line, "pid=") {
-			return false
-		}
-		delete(want, f[3])
-	}
-	return len(want) == 0
+type siteStep struct {
+	body    string
+	site    legacyFlowSite
+	sharing bool
 }
 
-// A successful reload command can precede Nginx switching workers. Check
-// the actual listeners so a still-live old worker cannot mask a bad reload.
-func checkLocalSiteListeners(ctx context.Context, site legacyFlowSite, after bool) error {
-	public := ""
-	for _, addr := range site.tls {
-		if addr != primarySiteIP+":8443" {
-			public = addr
+func siteStillMatches(path, expected string) bool {
+	b, err := readBoundedRegularFile(path, 256<<10)
+	return err == nil && string(b) == expected
+}
+
+func (ops flowSiteOps) installSite(ctx context.Context, path string, perm os.FileMode, next siteStep, before siteSockets) (siteSockets, error) {
+	if err := replaceNodeFile(path, []byte(next.body), perm); err != nil {
+		return before, err
+	}
+	if err := ops.check(ctx); err != nil {
+		return before, err
+	}
+	if err := ops.verify(ctx, path, next.body); err != nil {
+		return before, err
+	}
+	if !siteStillMatches(path, next.body) {
+		return before, errors.New("site edited during Nginx validation")
+	}
+	started := time.Now()
+	if err := ops.reload(ctx); err != nil {
+		return before, err
+	}
+	now, err := ops.waitSite(ctx, before, next.site, next.sharing)
+	if err != nil {
+		return now, err
+	}
+	if ops.confirmed != nil {
+		ops.confirmed(before, now, time.Since(started))
+	}
+	if !siteStillMatches(path, next.body) {
+		return now, errors.New("site edited during Nginx reload")
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	probe := ops.probePublic
+	if next.site.mode() == "local" {
+		probe = ops.probe
+	}
+	if err := probe(probeCtx); err != nil {
+		return now, err
+	}
+	if !siteStillMatches(path, next.body) {
+		return now, errors.New("site edited during HTTPS check")
+	}
+	return now, nil
+}
+
+func (ops flowSiteOps) restoreSite(parent context.Context, path string, perm os.FileMode, steps []siteStep, before siteSockets) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 25*time.Second)
+	defer cancel()
+	var failures error
+	for i := len(steps) - 1; i > 0; i-- {
+		if siteStillMatches(path, steps[i-1].body) {
+			continue
+		}
+		if !siteStillMatches(path, steps[i].body) {
+			return errors.Join(failures, errors.New("site changed, rollback stopped"))
+		}
+		now, err := ops.installSite(ctx, path, perm, steps[i-1], before)
+		before = now
+		if err != nil {
+			failures = errors.Join(failures, fmt.Errorf("rollback step %d: %w", i, err))
 		}
 	}
-	if after {
-		public = ""
-	} else if site.backend != site.localIP() {
+	if steps[0].site.mode() == "staged" {
+		failures = errors.Join(failures, ops.probe(ctx))
+	}
+	return failures
+}
+
+// Local normalization does not own the other ports of the host. Validate
+// only TCP/8443, including the absence of all non-loopback binds afterwards.
+func (f flowSiteForms) localSteps(original string) []siteStep {
+	return []siteStep{
+		{body: original, site: legacyFlowSite{tls: f.legacy.tls}},
+		{body: f.local, site: legacyFlowSite{tls: []string{primarySiteIP + ":8443"}}},
+	}
+}
+
+func (f flowSiteForms) normalizeSite(ctx context.Context, ops flowSiteOps, path, original string, perm os.FileMode, deadline int64) error {
+	ctx, cancel := context.WithDeadline(ctx, time.Unix(deadline, 0))
+	defer cancel()
+	mode := f.legacy.mode()
+	var steps []siteStep
+	var before siteSockets
+	var err error
+	if mode == "local" || mode == "staged" {
+		if err := ops.probe(ctx); err != nil {
+			return err
+		}
+	}
+	if mode == "local" {
+		steps = f.localSteps(original)
+		before, err = ops.sockets(ctx)
+		if err == nil && !before.matches(steps[0].site, false) {
+			return fmt.Errorf("unexpected TCP/8443 listeners before reload: %s", before.summary())
+		}
+	} else {
+		steps = f.publicSteps(original)
+		before, err = f.checkPublic(ctx, ops)
+	}
+	if err != nil {
+		return err
+	}
+	if f.legacy.backend != f.legacy.localIP() {
 		if _, err := chooseSiteIP(); err != nil {
 			return err
 		}
 	}
-	for attempt := 0; ; attempt++ {
-		out, ok := nodeStatusCommand(ctx, "ss", "-Hltnp", "sport", "=", "8443")
-		if ok && siteTLSListenersMatch(out, public) {
-			return nil
-		}
-		if !ok || !after || attempt >= 20 {
-			return errors.New("unexpected Nginx listeners on TCP/8443")
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(150 * time.Millisecond):
-		}
+	if !siteStillMatches(path, original) {
+		return errors.New("site changed before normalization")
 	}
+	if err := ops.verify(ctx, path, original); err != nil {
+		return err
+	}
+	if err := backupFlowSite(ops.dir, []byte(original)); err != nil {
+		return err
+	}
+	for i := 1; i < len(steps); i++ {
+		if !siteStillMatches(path, steps[i-1].body) {
+			return errors.New("site changed during normalization")
+		}
+		if ctx.Err() != nil {
+			return errors.Join(ctx.Err(), ops.restoreSite(ctx, path, perm, steps[:i], before))
+		}
+		now, err := ops.installSite(ctx, path, perm, steps[i], before)
+		if err != nil {
+			return errors.Join(fmt.Errorf("normalize %s step %d: %w", mode, i, err), ops.restoreSite(ctx, path, perm, steps[:i+1], now))
+		}
+		before = now
+	}
+	return nil
 }

@@ -225,7 +225,8 @@ func TestPublicNormalize(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			ops := flowSiteOps{
-				dir: dir,
+				dir:    dir,
+				verify: func(context.Context, string, string) error { return nil },
 				sockets: func(c context.Context) (siteSockets, error) {
 					sockets := fakeSiteSockets(stages[current].site, requests)
 					if tc == "missing listeners" {
@@ -314,12 +315,12 @@ func TestPublicNormalize(t *testing.T) {
 
 func TestSiteOwnershipAndWorkerChange(t *testing.T) {
 	line := "LISTEN 0 511 0.0.0.0:443 0.0.0.0:* users:((\"nginx\",pid=10,fd=5),(\"nginx\",pid=11,fd=5))\n"
-	s, err := parseSiteSockets(line)
+	s, err := parseSiteSockets(line, "443")
 	if err != nil || !s.owners["10"] || !s.owners["11"] {
 		t.Fatal("missing socket owners")
 	}
 	for _, bad := range []string{"", strings.Replace(line, "nginx", "other", 1), strings.Replace(line, "pid=10", "pid=?", 1), strings.Replace(line, "LISTEN", "UNKNOWN", 1)} {
-		if _, err := parseSiteSockets(bad); err == nil {
+		if _, err := parseSiteSockets(bad, "443"); err == nil {
 			t.Errorf("accepted missing or unknown owner %q", bad)
 		}
 	}
