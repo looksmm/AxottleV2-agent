@@ -19,12 +19,19 @@ import (
 
 // A Flow may take a socket only from the unmodified standalone vhost
 // generated for this registered site. Never accept directives from Core.
-type flowSiteForms struct{ plain, public, staged, local string }
+type flowSiteForms struct {
+	plain, public, staged, local string
+	legacy                       legacyFlowSite
+}
 
 func flowSiteTemplates(b siteBinding, current string, ips []netip.Addr, v4, v6 bool) (flowSiteForms, string) {
 	var forms flowSiteForms
 	root := filepath.Join(nodeSiteDir, b.Slug, "current")
+	legacy, old := parseLegacyFlowSite(current, b.Domain, root, ips, v4, v6)
 	ip := siteListenIP(current)
+	if old {
+		ip = legacy.localIP()
+	}
 	if ip == "" {
 		return forms, ""
 	}
@@ -50,10 +57,21 @@ func flowSiteTemplates(b siteBinding, current string, ips []netip.Addr, v4, v6 b
 	case forms.local:
 		return forms, "local"
 	}
+	if old {
+		forms.legacy = legacy
+		return forms, "local"
+	}
 	return forms, ""
 }
 
 func (f flowSiteForms) next(state, action string) (string, string) {
+	if f.legacy.backend != "" {
+		// A Flow handoff must never implicitly retire a public 8443.
+		if state == "local" && action == "normalize_local" {
+			return f.local, "local"
+		}
+		return "", ""
+	}
 	switch action {
 	case "flow_stage":
 		switch state {
@@ -107,65 +125,105 @@ func (r *webConfigResult) flowSite(ctx context.Context, b siteBinding, action, v
 	if state == "" {
 		return errors.New("unrecognized site configuration")
 	}
-	r.FlowMode = state
-	r.Valid = true
-	probe := func() error {
-		return siteIndexProbe(ctx, b.Domain, hash, "https://"+b.Domain+":8443/index.html", "127.0.0.1")
+	r.Version = active
+	ops := flowSiteOps{
+		dir:   dir,
+		check: rt.check,
+		probe: func(c context.Context) error {
+			return siteIndexProbe(c, b.Domain, hash, "https://"+b.Domain+":8443/index.html", primarySiteIP)
+		},
+		reload: func(c context.Context) error {
+			return nginxCall(c, "systemctl", "reload", "--", "nginx.service")
+		},
+		listeners: checkLocalSiteListeners,
 	}
+	return r.transitionSite(ctx, f, state, action, revision, deadline, perm, ops)
+}
+
+type flowSiteOps struct {
+	dir                  string
+	probe, check, reload func(context.Context) error
+	listeners            func(context.Context, legacyFlowSite, bool) error
+}
+
+func (ops flowSiteOps) reloadChecked(ctx context.Context) error {
+	if err := ops.check(ctx); err != nil {
+		return err
+	}
+	return ops.reload(ctx)
+}
+
+func (r *webConfigResult) transitionSite(ctx context.Context, f flowSiteForms, state, action, revision string, deadline int64, perm os.FileMode, ops flowSiteOps) error {
+	r.Valid, r.Applied = false, false
 	if action == "flow_check" {
 		if state == "local" || state == "staged" {
-			return probe()
+			if err := ops.probe(ctx); err != nil {
+				return err
+			}
 		}
+		r.FlowMode, r.Valid = state, true
 		return nil
 	}
 	next, mode := f.next(state, action)
-	if next == "" || revision != r.Revision || deadline <= time.Now().Unix() || deadline > time.Now().Unix()+90 {
+	if next == "" || revision == "" || revision != r.Revision || deadline <= time.Now().Unix() || deadline > time.Now().Unix()+90 {
 		return errors.New("expired or invalid site transition")
 	}
-	if action == "flow_release" {
-		if e = probe(); e != nil {
-			return e
+	normalize := action == "normalize_local"
+	if action == "flow_release" || normalize {
+		if err := ops.probe(ctx); err != nil {
+			return err
 		}
 	}
 	old := []byte(r.Content)
 	if next != r.Content {
-		latest, err := readBoundedRegularFile(r.Path, 256<<10)
-		if err != nil || !bytes.Equal(latest, old) || deadline <= time.Now().Unix() {
-			return errors.New("site changed during handoff")
-		}
-		if e = replaceNodeFile(r.Path, []byte(next), perm); e != nil {
-			return e
-		}
-		reload := func(c context.Context) error {
-			if err := nginxCall(c, "nginx", "-t"); err != nil {
+		if normalize {
+			if err := ops.listeners(ctx, f.legacy, false); err != nil {
 				return err
 			}
-			return nginxCall(c, "systemctl", "reload", "--", "nginx.service")
+			if err := backupFlowSite(ops.dir, old); err != nil {
+				return err
+			}
 		}
-		e = reload(ctx)
+		latest, err := readBoundedRegularFile(r.Path, 256<<10)
+		if err != nil || !bytes.Equal(latest, old) || deadline <= time.Now().Unix() || ctx.Err() != nil {
+			return errors.New("site changed during handoff")
+		}
+		e := replaceNodeFile(r.Path, []byte(next), perm)
+		if e == nil {
+			e = ops.reloadChecked(ctx)
+		}
+		if e == nil && normalize {
+			e = ops.listeners(ctx, f.legacy, true)
+		}
 		if e == nil && action != "flow_restore" {
-			e = probe()
+			e = ops.probe(ctx)
 		}
 		if e != nil {
 			recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
 			cur, err := readBoundedRegularFile(r.Path, 256<<10)
+			if err == nil && bytes.Equal(cur, old) {
+				return e
+			}
 			if err != nil || string(cur) != next {
 				return errors.Join(e, errors.New("site changed, rollback stopped"))
 			}
 			if err = replaceNodeFile(r.Path, old, perm); err == nil {
-				err = reload(recovery)
+				err = ops.reloadChecked(recovery)
+			}
+			if err == nil && normalize {
+				err = ops.probe(recovery)
 			}
 			return errors.Join(e, err)
 		}
 	} else if action != "flow_restore" {
-		if e = probe(); e != nil {
-			return e
+		if err := ops.probe(ctx); err != nil {
+			return err
 		}
 	}
 	r.Revision = fmt.Sprintf("%x", sha256.Sum256([]byte(next)))
 	r.Content = next
 	r.FlowMode = mode
-	r.Applied = true
+	r.Valid, r.Applied = true, true
 	return nil
 }
