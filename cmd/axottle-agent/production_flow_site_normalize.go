@@ -18,6 +18,10 @@ func backupFlowSite(dir string, old []byte) error {
 	path := filepath.Join(dir, fmt.Sprintf(".selfsteal-%x.conf.bak", sha256.Sum256(old)))
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if errors.Is(err, os.ErrExist) {
+		info, e := os.Lstat(path)
+		if e != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+			return errors.New("unsafe site backup")
+		}
 		b, e := readBoundedRegularFile(path, 256<<10)
 		if e != nil || !bytes.Equal(b, old) {
 			return errors.New("site backup differs or is unreadable")
@@ -60,7 +64,12 @@ func siteTLSListenersMatch(raw, public string) bool {
 // A successful reload command can precede Nginx switching workers. Check
 // the actual listeners so a still-live old worker cannot mask a bad reload.
 func checkLocalSiteListeners(ctx context.Context, site legacyFlowSite, after bool) error {
-	public := site.publicTLS
+	public := ""
+	for _, addr := range site.tls {
+		if addr != primarySiteIP+":8443" {
+			public = addr
+		}
+	}
 	if after {
 		public = ""
 	} else if site.backend != site.localIP() {
