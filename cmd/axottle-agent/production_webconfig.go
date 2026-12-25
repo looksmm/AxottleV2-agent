@@ -286,11 +286,14 @@ func inspectWebConfig(ctx context.Context, policy nativePolicy, raw json.RawMess
 		_, r.Valid = nodeStatusCommand(ctx, cmd, args...)
 		if r.Valid {
 			r.Output = "Синтаксис корректен."
-			if binding != nil && strings.Contains(r.Content, "8443") {
-				if err := verifySiteConfig(ctx, r.Path, r.Content); err != nil {
+			if binding != nil {
+				line, err := nginx8443Line(r.Content)
+				if err == nil && line != 0 {
+					err = verifySiteConfig(ctx, r.Path, r.Content)
+					r.Exclusive8443 = err == nil
+				}
+				if err != nil {
 					r.Output += " " + err.Error()
-				} else {
-					r.Exclusive8443 = true
 				}
 			}
 		} else if _, err := os.Stat(cmd); errors.Is(err, os.ErrNotExist) {
