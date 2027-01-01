@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -44,6 +46,37 @@ func TestInkdownHTTPSLifecycle(t *testing.T) {
 	}
 	install("initial")
 	install("rebuild")
+	// Watch sends one strict, read-only task through the normal agent
+	// dispatcher. Exercise real ss, Nginx workers, SNI and system trust.
+	policy.nodeServices, policy.agentID = true, "local-agent"
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(a.Files["index.html"])))
+	inspect := func(version, expected, want string) {
+		t.Helper()
+		payload, err := json.Marshal(map[string]any{
+			"axottle_expected_agent_id": policy.agentID,
+			"targets":                   []map[string]any{{"port": 8443, "protocol": "tcp"}},
+			"selfsteal":                 originCheck{Deployment: a.Deployment, Domain: a.Domain, Version: version, SHA: expected},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		task := executeProductionTask(ctx, productionTask{ID: "read_site", Kind: "listener.inspect", Payload: payload}, policy)
+		var report struct {
+			ReadOnly bool   `json:"read_only"`
+			Origin   string `json:"selfsteal"`
+			Targets  []struct {
+				Free *bool `json:"free"`
+			} `json:"targets"`
+		}
+		raw, err := json.Marshal(task.Result)
+		if task.Status != "succeeded" || err != nil || json.Unmarshal(raw, &report) != nil || !report.ReadOnly || len(report.Targets) != 1 || report.Targets[0].Free == nil || *report.Targets[0].Free || report.Origin != want {
+			t.Fatalf("listener.inspect wanted %s, got %s (%s/%s)", want, report.Origin, task.Status, task.Error)
+		}
+		t.Log("listener.inspect", report.Origin)
+	}
+	inspect(a.Version, hash, "ok")
+	inspect(a.Version, fmt.Sprintf("%064x", 0), "drift")
+	inspect("old_version", hash, "binding")
 	conf := siteConfigPath(r.conf, a.Domain)
 	before, err := os.ReadFile(conf)
 	if err != nil {
@@ -74,6 +107,7 @@ func TestInkdownHTTPSLifecycle(t *testing.T) {
 		t.Fatal("TLS vhost changed", err)
 	}
 	t.Log("removal confirmed, TLS vhost preserved")
+	inspect(a.Version, hash, "binding")
 	a.Deployment = "new_id"
 	bindings = sitePolicy{a.Deployment: {Slug: a.Slug, Domain: a.Domain, AllowRemove: true}}
 	install("reinstall")

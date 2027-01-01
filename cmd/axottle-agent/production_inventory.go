@@ -20,6 +20,7 @@ func nativeCapabilities(p nativePolicy) map[string]bool {
 		"subscription_delivery":        supportsSubscriptionDelivery(p),
 		"subscription_gateway":         supportsSubscriptionGateway(p),
 		"subscription_gateway_update":  supportsSubscriptionGateway(p),
+		"can_check_selfsteal":          p.nodeServices && p.ReceiptDir != "",
 		"can_check_cdn_transit":        p.nodeServices,
 		"can_recover_security_service": p.allowsSecurityStart("fail2ban.service") || p.allowsSecurityStart("crowdsec.service"),
 		"can_bootstrap_ufw":            p.nodeServices && p.ReceiptDir != "",
