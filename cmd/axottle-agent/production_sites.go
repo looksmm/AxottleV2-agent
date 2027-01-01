@@ -7,11 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path"
@@ -22,8 +20,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2-agent/siterecovery"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
 const nodeSiteDir = "/var/lib/axottle/decoy-sites"
@@ -245,32 +243,11 @@ func siteLocalProbe(ctx context.Context, domain, hash string) error {
 }
 
 func siteIndexProbe(ctx context.Context, domain, hash, url, bind string) error {
-	transport := &http.Transport{Proxy: nil}
-	if bind != "" {
-		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			_, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			return (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(bind, port))
-		}
-	}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client, closeIdle := indexClient(bind)
+	defer closeIdle()
 	for i := 0; i < 12; i++ {
-		req, e := http.NewRequestWithContext(ctx, "GET", url, nil)
-		if e != nil {
-			return e
-		}
-		req.Host = domain
-		resp, e := client.Do(req)
-		if e == nil {
-			h := sha256.New()
-			n, re := io.Copy(h, io.LimitReader(resp.Body, siteContentLimit+1))
-			resp.Body.Close()
-			if re == nil && n <= siteContentLimit && resp.StatusCode == 200 && fmt.Sprintf("%x", h.Sum(nil)) == hash {
-				return nil
-			}
+		if indexStatus(ctx, client, domain, hash, url) == "ok" {
+			return nil
 		}
 		select {
 		case <-ctx.Done():

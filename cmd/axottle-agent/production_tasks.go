@@ -223,7 +223,7 @@ func executeProductionTask(ctx context.Context, t productionTask, policy nativeP
 			result.Result, err = q.Execute(ctx)
 		}
 	case "listener.inspect":
-		result.Result, err = networkstatus.InspectNativeListeners(ctx, t.Payload)
+		result.Result, err = inspectFlowListeners(ctx, t.Payload, policy)
 	case "warp.recovery.set":
 		result.Result, err = policy.warpRecovery.configure(ctx, t.Payload)
 	case "warp.install", "warp.connect", "warp.disconnect":
